@@ -8,7 +8,9 @@ on:
 jobs:
   core-linux-check:
     name: Core tests (Linux)
-    runs-on: ubuntu-latest
+    # Pinned: ubuntu-latest is now 26.04, which swift-actions/setup-swift
+    # does not support yet (CI runs #1 and #2 failed at setup, before tests).
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: swift-actions/setup-swift@v2
