@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Debug only. Local builds are ad-hoc signed with no Team ID,
+	     so Hardened Runtime library validation refuses the embedded
+	     NotchDeskCore/Sparkle frameworks ("different Team IDs",
+	     first Mac launch Dec 17, 2026). Release keeps
+	     disable-library-validation = false: Developer ID signing
+	     gives app and frameworks the same team. -->
+	<key>com.apple.security.cs.disable-library-validation</key>
+	<true/>
+	<key>com.apple.security.get-task-allow</key>
+	<true/>
+	<key>com.apple.security.personal-information.calendars</key>
+	<true/>
+</dict>
+</plist>

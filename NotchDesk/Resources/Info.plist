@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<!-- App icon (#259): compiled from Assets.xcassets/AppIcon
+	     by actool (ASSETCATALOG_COMPILER_APPICON_NAME in the
+	     generated project). Design + Mac refinement step:
+	     docs/APP_ICON.md. -->
+	<key>CFBundleIconName</key>
+	<string>AppIcon</string>
+	<key>CFBundleExecutable</key>
+	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.notchdesk.mac</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>NotchDesk</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>26.0</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
+	<key>NSCalendarsUsageDescription</key>
+	<string>NotchDesk shows your upcoming meetings in the dashboard and lets you join them in one click. It never edits your calendar without you asking.</string>
+	<!-- No NSRemindersUsageDescription / NSScreenCaptureUsageDescription:
+	     Reminders sync and screenshots/OCR are not built in v1 (#238),
+	     so the app must not carry usage strings promising them. -->
+	<key>NSAppleEventsUsageDescription</key>
+	<string>NotchDesk controls Apple Music and Spotify (play, pause, skip) only when you use the music controls. It does not control other apps.</string>
+	<key>NSUserNotificationUsageDescription</key>
+	<string>NotchDesk alerts you when a focus timer ends.</string>
+	<!-- Updates (spec F26, Sparkle): SUFeedURL is a PLACEHOLDER.
+	     Ashutosh replaces it with the real appcast URL at launch
+	     (his domain — see docs/SPARKLE_SETUP.md). Until then the
+	     app reports updates as "not set up yet" and never checks,
+	     downloads or installs anything. SUPublicEDKey is
+	     deliberately NOT here: it is added only when Ashutosh
+	     generates the EdDSA keypair at launch (Sparkle
+	     generate_keys); a key that does not exist cannot be
+	     leaked, copied, or mistaken for a real one.
+	     SUEnableAutomaticChecks (#230): YES suppresses Sparkle's
+	     own second-launch "check for updates automatically?"
+	     prompt. Without it Sparkle asks the same question the
+	     Settings toggle already answers — and the app's toggle
+	     would then silently re-enable automatic checks on the
+	     next launch even if the user answered NO in Sparkle's
+	     prompt (UpdateService.init re-applies the toggle every
+	     launch). With this key the Settings toggle is the single
+	     source of truth for automatic checks. -->
+	<key>SUFeedURL</key>
+	<string>https://updates.notchdesk.app/appcast.xml</string>
+	<key>SUEnableAutomaticChecks</key>
+	<true/>
+</dict>
+</plist>

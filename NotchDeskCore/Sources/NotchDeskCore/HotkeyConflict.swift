@@ -1,0 +1,173 @@
+import Foundation
+
+/// Global shortcut conflict detection.
+/// Pure: a proposed shortcut is described as modifiers + key; this checks it
+/// against the macOS-reserved set and a list of shortcuts the user already
+/// has. The AppKit layer converts between `NSEvent.ModifierFlags` / keycodes
+/// and this model.
+public struct HotkeyConflict: Sendable {
+
+    public struct Shortcut: Sendable, Hashable, CustomStringConvertible {
+        public var command: Bool
+        public var option: Bool
+        public var control: Bool
+        public var shift: Bool
+        public var key: String // Single character or key name, e.g. "space", "d"
+
+        /// Display form for the key: a single character uppercases
+        /// ("d" → "D"); a named key capitalises ("space" → "Space",
+        /// "tab" → "Tab", "escape" → "Escape"). the old code
+        /// uppercased the whole key, so the default hotkey read
+        /// "⌥SPACE" instead of "⌥Space".
+        public var description: String {
+            var parts: [String] = []
+            if control { parts.append("⌃") }
+            if option { parts.append("⌥") }
+            if shift { parts.append("⇧") }
+            if command { parts.append("⌘") }
+            parts.append(Self.displayName(for: key))
+            return parts.joined()
+        }
+
+        /// Display form for a stored key name. Single characters
+        /// uppercase; named keys capitalise (first letter upper,
+        /// rest lower) so "space" reads "Space", not "SPACE".
+        public static func displayName(for key: String) -> String {
+            if key.count == 1 { return key.uppercased() }
+            return key.prefix(1).uppercased() + key.dropFirst().lowercased()
+        }
+
+        public init(command: Bool = false, option: Bool = false, control: Bool = false,
+                    shift: Bool = false, key: String) {
+            self.command = command; self.option = option; self.control = control
+            self.shift = shift; self.key = key.lowercased()
+        }
+
+        /// Stable string form, e.g. "option+shift:1" — the same format
+        /// settingsStore persists its shortcuts in. Workspaces store
+        /// their per-workspace shortcut in this form (SQLite `shortcut`
+        /// Column); the model exposes the parsed Shortcut through a
+        /// computed property. A shortcut with no modifiers encodes
+        /// fine (":space") but is rejected by validation, not here.
+        public var encoded: String {
+            var mods: [String] = []
+            if command { mods.append("command") }
+            if option { mods.append("option") }
+            if control { mods.append("control") }
+            if shift { mods.append("shift") }
+            return "\(mods.joined(separator: "+")):\(key)"
+        }
+
+        /// Parses `encoded`. Returns nil for a string with no colon or
+        /// an empty key — a stored shortcut that fails to parse is
+        /// treated as "no shortcut", never as a wrong shortcut.
+        /// An unknown modifier token also returns nil —
+        /// "foo:space" used to parse as a bare Space shortcut,
+        /// silently dropping the token.
+        public init?(encoded: String) {
+            guard let colon = encoded.lastIndex(of: ":") else { return nil }
+            let mods = encoded[..<colon].components(separatedBy: "+").filter { !$0.isEmpty }
+            let key = String(encoded[encoded.index(after: colon)...])
+            guard !key.isEmpty else { return nil }
+            let knownModifiers: Set<String> = ["command", "option", "control", "shift"]
+            guard mods.allSatisfy({ knownModifiers.contains($0) }) else { return nil }
+            self.init(command: mods.contains("command"), option: mods.contains("option"),
+                      control: mods.contains("control"), shift: mods.contains("shift"), key: key)
+        }
+    }
+
+    /// Shortcuts macOS reserves. A proposed shortcut that equals one of these
+    /// must be rejected on first run with a one-click alternative.
+    public static let reserved: [(Shortcut, String)] = [
+        (Shortcut(command: true, key: "space"), "Spotlight"),
+        (Shortcut(command: true, option: true, key: "space"), "Spotlight (Finder search window)"),
+        (Shortcut(command: true, key: "tab"), "App switcher"),
+        (Shortcut(command: true, key: "q"), "Quit app"),
+        (Shortcut(command: true, key: "w"), "Close window"),
+        (Shortcut(command: true, key: "h"), "Hide app"),
+        (Shortcut(command: true, key: "m"), "Minimise window"),
+        (Shortcut(control: true, key: "space"), "Input source switching"),
+        (Shortcut(command: true, control: true, key: "d"), "Dictionary lookup"),
+        (Shortcut(command: true, control: true, key: "f"), "Full screen"),
+        (Shortcut(command: true, shift: true, key: "3"), "Screenshot (full screen)"),
+        (Shortcut(command: true, shift: true, key: "4"), "Screenshot (selection)"),
+        (Shortcut(command: true, shift: true, key: "5"), "Screenshot toolbar"),
+        (Shortcut(command: true, control: true, key: "space"), "Emoji & Symbols picker"),
+        (Shortcut(command: true, option: true, key: "d"), "Hide/show Dock"),
+        (Shortcut(command: true, option: true, key: "escape"), "Force Quit window"),
+        (Shortcut(command: true, control: true, key: "q"), "Lock screen"),
+    ]
+    // Best-effort list: macOS has more reserved shortcuts than
+    // any static list can hold (per-app and input-method shortcuts vary).
+    // The UI calls this check best-effort. A reserved shortcut is
+    // rejected with the reason and a one-click alternative
+    // (suggestedAlternatives) — there is no override-after-warning,
+    // because a shortcut macOS or another app already owns would
+    // simply never fire.
+
+    public enum Verdict: Sendable, Equatable {
+        case ok
+        case conflictsWithSystem(String)
+        case conflictsWithExisting(String)
+        /// A shortcut with no modifier at all. The recorder
+        /// and the workspace editor both reject these before
+        /// calling check, but the shared gate now rejects them
+        /// too, so no future caller can register a bare key that
+        /// steals normal typing.
+        case needsModifier
+    }
+
+    public static func check(_ proposed: Shortcut, existing: [String: Shortcut]) -> Verdict {
+        // Checked first — a bare key matches nothing
+        // reserved, so without this it returned.ok.
+        guard proposed.command || proposed.option || proposed.control || proposed.shift else {
+            return .needsModifier
+        }
+        for (reservedShortcut, owner) in reserved where reservedShortcut == proposed {
+            return .conflictsWithSystem(owner)
+        }
+        for (action, shortcut) in existing where shortcut == proposed {
+            return .conflictsWithExisting(action)
+        }
+        return .ok
+    }
+
+    /// One-click alternatives for a shortcut that cannot be
+    /// registered: the same key with one more modifier,
+    /// filtered to combinations that pass `check` against the
+    /// reserved list and the user's existing shortcuts. The
+    /// onboarding hotkey step and Settings offer these when
+    /// Carbon registration fails (another app owns the
+    /// combination), so fixing a conflict is one tap, not a
+    /// trip through the recorder. Pure; order is stable.
+    public static func suggestedAlternatives(for shortcut: Shortcut,
+                                             existing: [String: Shortcut]) -> [Shortcut] {
+        var candidates: [Shortcut] = []
+        func variant(command: Bool? = nil, option: Bool? = nil,
+                     control: Bool? = nil, shift: Bool? = nil) -> Shortcut {
+            Shortcut(command: command ?? shortcut.command,
+                     option: option ?? shortcut.option,
+                     control: control ?? shortcut.control,
+                     shift: shift ?? shortcut.shift,
+                     key: shortcut.key)
+        }
+        if !shortcut.shift { candidates.append(variant(shift: true)) }
+        if !shortcut.control { candidates.append(variant(control: true)) }
+        if !shortcut.option { candidates.append(variant(option: true)) }
+        if !shortcut.command { candidates.append(variant(command: true)) }
+        if !shortcut.shift && !shortcut.control {
+            candidates.append(variant(control: true, shift: true))
+        }
+        var seen = Set<Shortcut>()
+        return candidates.filter { candidate in
+            candidate != shortcut
+                && seen.insert(candidate).inserted
+                && check(candidate, existing: existing) == .ok
+        }
+    }
+
+    /// The default hotkey for the notch. Chosen to avoid every reserved
+    /// Shortcut above: ⌃Space is taken by input switching, ⌘Space by
+    /// spotlight — so the default is ⌥Space.
+    public static let defaultNotchShortcut = Shortcut(option: true, key: "space")
+}

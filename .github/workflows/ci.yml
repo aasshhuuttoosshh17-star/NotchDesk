@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  core-linux-check:
+    name: Core tests (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: swift-actions/setup-swift@v2
+        with:
+          swift-version: "6.2"
+      - run: swift test
+        working-directory: NotchDeskCore
+
+  build-macos:
+    name: Build + test on macOS
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode 26
+        run: |
+          # Fail loudly if Xcode 26 is missing — a green build on
+          # the wrong SDK would hide macOS 26 API problems.
+          if [ ! -d /Applications/Xcode_26.app ]; then
+            echo "::error::Xcode_26.app not found on this runner; refusing to build with the wrong Xcode."
+            ls /Applications/ | grep -i xcode || true
+            exit 1
+          fi
+          sudo xcode-select -s /Applications/Xcode_26.app/Contents/Developer
+          xcodebuild -version | tee /tmp/xcode-version.txt
+          grep -q "Xcode 26" /tmp/xcode-version.txt || { echo "::error::Expected Xcode 26, got: $(cat /tmp/xcode-version.txt)"; exit 1; }
+      - name: Show versions
+        run: |
+          xcodebuild -version
+          swift --version
+      - name: Regenerate project
+        run: |
+          # The project file is generated from the source tree;
+          # regenerate so CI always builds the current tree.
+          python3 scripts/generate_project.py
+      - name: Build app
+        run: |
+          xcodebuild -project NotchDesk.xcodeproj -scheme NotchDesk \
+            -destination 'platform=macOS' -configuration Debug build \
+            CODE_SIGNING_ALLOWED=NO
+      - name: Test Core (macOS)
+        run: |
+          xcodebuild -project NotchDesk.xcodeproj -scheme NotchDeskCoreTests \
+            -destination 'platform=macOS' -configuration Debug test \
+            CODE_SIGNING_ALLOWED=NO
+      - name: Test app
+        run: |
+          xcodebuild -project NotchDesk.xcodeproj -scheme NotchDeskTests \
+            -destination 'platform=macOS' -configuration Debug test \
+            CODE_SIGNING_ALLOWED=NO

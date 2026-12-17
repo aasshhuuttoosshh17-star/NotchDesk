@@ -1,0 +1,7 @@
+# NotchDesk build artefacts — never commit these
+.build/
+DerivedData/
+*.xcuserdata/
+*.xcuserstate
+.DS_Store
+# Swift toolchain download lives outside the repo (~/workspace/.swift-toolchain)
