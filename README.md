@@ -8,6 +8,8 @@ date and weather on the left and Spotify on the right, with a
 down-arrow below. Click the arrow (or press ⌥Space) for the full
 panel: Home, Starvii, Clipboard, Battery, Shelf, Stats and Settings.
 On a Mac without a notch, hover the top centre of the screen.
+The panel stays available over full-screen apps and across
+Spaces (Settings → Panel & hover can turn that off).
 
 Free and open source, MIT licensed. No NotchDesk account, no sign-in,
 no analytics, no tracking, and no server of ours. A few features do

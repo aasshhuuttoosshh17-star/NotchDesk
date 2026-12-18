@@ -158,6 +158,9 @@ final class NotchPanel: NSPanel {
     private var outsidePressPending = false
     private var dragPollWork: DispatchWorkItem?
     private nonisolated(unsafe) var screenObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var spaceObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var appObserver: NSObjectProtocol?
+    private var reassertWork: DispatchWorkItem?
 
     override var canBecomeKey: Bool { allowsKey }
     override var canBecomeMain: Bool { false }
@@ -185,8 +188,7 @@ final class NotchPanel: NSPanel {
         // flood the main thread for no benefit.
         acceptsMouseMovedEvents = false
         becomesKeyOnlyIfNeeded = true
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
-        level = .statusBar // above menu bar (24); set last, never isFloatingPanel
+        applyLayering()
 
         let hosting = NotchHostingView(rootView: NotchPanelView(appState: appState))
         hosting.sizingOptions = []
@@ -214,6 +216,24 @@ final class NotchPanel: NSPanel {
             object: nil, queue: .main) { [weak self] _ in
             self?.reposition()
         }
+        // A full-screen app gets its own Space, and switching
+        // Spaces/apps can leave an auxiliary panel ordered
+        // behind the incoming window even with
+        // .fullScreenAuxiliary set. Re-assert position and
+        // ordering after the switch (never key status: the
+        // full-screen app keeps focus until the user actually
+        // clicks/types in the panel, exactly as on the desktop).
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        spaceObserver = workspaceCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification,
+            object: nil, queue: .main) { [weak self] _ in
+            self?.reassertOverFullScreen()
+        }
+        appObserver = workspaceCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil, queue: .main) { [weak self] _ in
+            self?.reassertOverFullScreen()
+        }
         // The collapsed trigger window is exactly the notch, so a
         // cursor stopping just below the notch (or sliding along
         // the menu bar into the trigger zone) generates no entered
@@ -237,6 +257,12 @@ final class NotchPanel: NSPanel {
 
     deinit {
         if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
+        if let spaceObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(spaceObserver)
+        }
+        if let appObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(appObserver)
+        }
         if let mouseMovedMonitor { NSEvent.removeMonitor(mouseMovedMonitor) }
         removeOutsideClickMonitor()
     }
@@ -365,7 +391,62 @@ final class NotchPanel: NSPanel {
         }
     }
 
+    /// Window layering for "always above": the sanctioned
+    /// recipe is collection behaviour, not a higher level.
+    /// .canJoinAllSpaces + .fullScreenAuxiliary puts the panel
+    /// on every Space, including a full-screen app's, while
+    /// level .statusBar keeps it above the menu bar and the
+    /// full-screen content but below the file pickers
+    /// (statusBar + 1) and system alerts. Raising the level
+    /// further (pop-up menu and beyond) would bury those.
+    /// Off: the panel stays on the Space it was shown on and
+    /// full-screen apps cover it, like a normal window.
+    /// Normal window layering only — the panel is an ordinary
+    /// visible window in screenshots and screen sharing.
+    func applyLayering() {
+        let behaviour: NSWindow.CollectionBehavior =
+            appState.settings.showOverFullScreen
+            ? [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+            : [.stationary, .ignoresCycle]
+        if collectionBehavior != behaviour {
+            collectionBehavior = behaviour
+            // Toggling on while visible: come to the front of
+            // this Space now, not on the next switch.
+            if appState.settings.showOverFullScreen, isVisible {
+                orderFrontRegardless()
+            }
+        }
+        if level != .statusBar {
+            level = .statusBar // above menu bar (24); never isFloatingPanel
+        }
+    }
+
+    /// After a Space switch or another app activating (which
+    /// includes an app entering full screen), put the panel
+    /// back on top of its level without stealing key focus.
+    /// The delayed second pass survives the Space-switch
+    /// animation, which can re-order windows after the
+    /// notification fires.
+    private func reassertOverFullScreen() {
+        guard appState.settings.showOverFullScreen else { return }
+        reposition()
+        orderFrontRegardless()
+        reassertWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self,
+                  self.appState.settings.showOverFullScreen else { return }
+            self.reposition()
+            self.orderFrontRegardless()
+        }
+        reassertWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4,
+                                      execute: work)
+    }
+
     func reposition() {
+        // applySettings() funnels through here, so the
+        // full-screen toggle applies live.
+        applyLayering()
         guard let screen = targetScreen() else { orderOut(nil); return }
         let size = size(for: state, on: screen)
         if isExpanded, appState.expandedPanelSize != size {

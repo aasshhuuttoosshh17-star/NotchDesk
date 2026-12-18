@@ -59,6 +59,7 @@ final class NotchDeskTests: XCTestCase {
         settings.clockFormat = "24"
         settings.showLauncher = false
         settings.keepLastSong = false
+        settings.showOverFullScreen = false
         // Defaults are Terminal + Calculator until customised.
         XCTAssertEqual(settings.launcherApps, LauncherApp.defaults)
         settings.launcherApps = [LauncherApp(bundleID: "com.example.App",
@@ -69,11 +70,13 @@ final class NotchDeskTests: XCTestCase {
         XCTAssertEqual(reloaded.clockFormat, "24")
         XCTAssertFalse(reloaded.showLauncher)
         XCTAssertFalse(reloaded.keepLastSong)
+        XCTAssertFalse(reloaded.showOverFullScreen)
         XCTAssertEqual(reloaded.launcherApps.map(\.name), ["App"])
         reloaded.resetToDefaults()
         XCTAssertEqual(reloaded.panelWidth, 560)
         XCTAssertTrue(reloaded.showLauncher)
         XCTAssertTrue(reloaded.keepLastSong)
+        XCTAssertTrue(reloaded.showOverFullScreen)
         XCTAssertEqual(reloaded.launcherApps, LauncherApp.defaults)
     }
 

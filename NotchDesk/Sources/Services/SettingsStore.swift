@@ -45,6 +45,7 @@ final class SettingsStore: ObservableObject, @unchecked Sendable {
         launchAtLogin = bool("nd.launchAtLogin", false)
         hoverExpand = bool("nd.hoverExpand", true)
         collapseOnOutsideClick = bool("nd.collapseOnOutsideClick", true)
+        showOverFullScreen = bool("nd.showOverFullScreen", true)
         // Clamp every numeric setting at load: a hand-edited or
         // corrupt defaults value must not balloon the panel,
         // spin a poll timer, or unbound the clip store. Widths
@@ -139,6 +140,8 @@ final class SettingsStore: ObservableObject, @unchecked Sendable {
     @Published var launchAtLogin: Bool { didSet { save() } }
     @Published var hoverExpand: Bool { didSet { save() } }
     @Published var collapseOnOutsideClick: Bool { didSet { save() } }
+    /// Panel joins every Space and floats over full-screen apps.
+    @Published var showOverFullScreen: Bool { didSet { save() } }
     /// Expanded panel width in points (540 / 560 / 600).
     @Published var panelWidth: Int { didSet { save() } }
     /// "glass" (dark Liquid Glass) or "black" (solid black).
@@ -196,6 +199,7 @@ final class SettingsStore: ObservableObject, @unchecked Sendable {
         d.set(launchAtLogin, forKey: "nd.launchAtLogin")
         d.set(hoverExpand, forKey: "nd.hoverExpand")
         d.set(collapseOnOutsideClick, forKey: "nd.collapseOnOutsideClick")
+        d.set(showOverFullScreen, forKey: "nd.showOverFullScreen")
         d.set(panelWidth, forKey: "nd.panelWidth")
         d.set(appearance, forKey: "nd.appearance")
         d.set(reduceMotion, forKey: "nd.reduceMotion")
@@ -236,6 +240,7 @@ final class SettingsStore: ObservableObject, @unchecked Sendable {
         launchAtLogin = false
         hoverExpand = true
         collapseOnOutsideClick = true
+        showOverFullScreen = true
         panelWidth = 560
         appearance = "glass"
         reduceMotion = false

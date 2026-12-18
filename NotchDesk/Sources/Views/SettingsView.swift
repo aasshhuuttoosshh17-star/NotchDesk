@@ -104,6 +104,9 @@ struct SettingsPanelView: View {
             toggle("cursorarrow.click", "Close when clicking outside",
                    $settings.collapseOnOutsideClick)
             divider
+            toggle("macwindow.on.rectangle", "Show over full-screen apps",
+                   $settings.showOverFullScreen)
+            divider
             picker("arrow.left.and.right", "Panel width", selection: $settings.panelWidth,
                    options: [(540, "Compact · 540"), (560, "Regular · 560"), (600, "Wide · 600")])
             divider
