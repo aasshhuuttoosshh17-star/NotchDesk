@@ -10,12 +10,10 @@ import SwiftUI
 /// touching state (the discipline every service follows).
 final class MenuBarShell: NSObject, @unchecked Sendable {
     private let appState: AppState
-    private let notchPanel: NotchPanel
     private var statusItem: NSStatusItem?
 
-    init(appState: AppState, notchPanel: NotchPanel) {
+    init(appState: AppState) {
         self.appState = appState
-        self.notchPanel = notchPanel
         super.init()
         setupStatusItem()
         buildMenu()
@@ -53,6 +51,12 @@ final class MenuBarShell: NSObject, @unchecked Sendable {
         let open = NSMenuItem(title: "Show / Hide NotchDesk", action: #selector(togglePanel), keyEquivalent: "")
         open.target = self
         menu.addItem(open)
+        let save = NSMenuItem(title: "Save Current Clipboard", action: #selector(saveClip), keyEquivalent: "")
+        save.target = self
+        menu.addItem(save)
+        let play = NSMenuItem(title: "Spotify Play / Pause", action: #selector(playPause), keyEquivalent: "")
+        play.target = self
+        menu.addItem(play)
         menu.addItem(.separator())
         let settings = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
         settings.target = self
@@ -65,10 +69,13 @@ final class MenuBarShell: NSObject, @unchecked Sendable {
     }
 
     @objc private func togglePanel() { appState.togglePanel() }
+    @objc private func saveClip() {
+        appState.clips.saveCurrentClipboard()
+        appState.open(tab: .clips)
+    }
+    @objc private func playPause() { appState.media.togglePlayPause() }
     @objc private func openSettings() {
-        // Settings is a SwiftUI Settings scene; opening it via the panel.
-        appState.activePanel = .settings
-        appState.expandPanel()
+        appState.open(tab: .settings)
     }
     @objc private func quit() { NSApp.terminate(nil) }
 }

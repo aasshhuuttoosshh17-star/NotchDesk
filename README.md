@@ -1,46 +1,41 @@
 # NotchDesk
 
-A small floating panel that lives at the top of your screen — in the
-notch if your Mac has one, centred at the top if it doesn't. Click it
-(or press ⌥Space) and it expands into the tools I kept reaching for
-during the day. Drag the pill wherever you like; it remembers.
+A small dark panel that hangs underneath your MacBook's camera notch.
+Hover or click it (or press ⌥Space) and it expands. On a Mac without a
+notch it sits centred below the menu bar.
 
 Free and open source, MIT licensed. No account, no sign-in, nothing
 uploaded anywhere — everything is stored locally on your Mac.
 
 ## What's in it
 
-- **Clipboard history** with search and pinning. Passwords and other
-  concealed items from password managers are never stored. Click an
-  item to paste it into the app you were just using.
-- **Notes and tasks** — Markdown notes, tasks with due dates,
-  recurrence and reminders.
-- **Focus timer** — Pomodoro-style work/break timer that keeps its
-  state across relaunches.
-- **Search** across your notes, tasks, clipboard, snippets,
-  workspaces, settings and files.
-- **Snippets** with folders, tags and trigger expansion.
-- **Workspaces** that remember a set of apps, folders, notes and
-  window layout, and restore them in one click.
-- **Automation** — simple trigger/action recipes (time of day, focus
-  start/end, workspace switch, app launch, clipboard contains).
-  Destructive actions always ask first and never run on their own.
-- **Dev tools** — JSON formatter, Base64, URL encode/decode, UUIDs,
-  regex tester, JWT decoder, hashes, text diff, and a small API
-  request builder.
-- **Calendar** (opt-in): today's agenda with one-click join for
-  Zoom/Meet/Teams links. Access is only requested when you open the
-  calendar panel.
-- **Music controls** for Apple Music and Spotify, a **file shelf**
-  for drag-and-drop staging, **window switching/snapping**, and
-  **system stats** (CPU, memory, battery, disk, network).
+- **Spotify controls** — now playing with artwork, play/pause, next and
+  previous, a seek bar, shuffle, repeat and Spotify's own volume.
+  Controlled locally with Apple Events; no Spotify account or Premium
+  needed. macOS will ask once for permission to control Spotify.
+- **A big clock** — large, glanceable time and date, 12/24-hour,
+  optional seconds.
+- **Saved clips** — a clipboard you feed yourself. Nothing is captured
+  automatically: copy something, press "Save current clipboard" (or
+  ⌥⇧V), and it's there to reuse later. Pin, rename and search clips;
+  click one to copy it back (or paste it into the previous app).
+  Password-manager items are never saved.
+- **Detailed system stats** — CPU usage with per-core bars, memory
+  used/free/app/wired/compressed/cached in GB with pressure and swap,
+  battery percentage, state, time remaining, health, cycles and
+  temperature, disk used/available, and network download/upload rates
+  with the active interface and IP address.
+- **Settings** — panel size and style (dark Liquid Glass or solid
+  black), hover behaviour, clock format, Spotify and stats refresh
+  rates, clip behaviour, rebindable hotkeys, launch at login, updates.
 
-Built for macOS 26 Tahoe, with Liquid Glass throughout.
+Built for macOS 26 Tahoe, dark theme throughout.
 
 ## Requirements
 
 - macOS 26 or later
 - Xcode 26 or later, to build from source
+- Spotify (desktop app) for the music controls
 
 ## Building
 
@@ -67,23 +62,21 @@ cd NotchDeskCore && swift test
 
 ## Privacy
 
-Everything lives in a SQLite database in
-`~/Library/Application Support/NotchDesk/`. No analytics, no
-tracking, no server. The only network traffic is the update check
-(and whatever request you type into the API builder yourself).
+Everything lives on your Mac: settings in UserDefaults, saved clips in
+`~/Library/Application Support/NotchDesk/`. No analytics, no tracking,
+no server. NotchDesk does not watch your clipboard — a clip is saved
+only when you press Save. The only network traffic is the update check
+and fetching album artwork from Spotify's image CDN.
 
-Permissions — Accessibility, Calendar, Notifications, Automation —
-are asked for when you first use the feature that needs them, with an
-explanation of what they're for. Saying no just turns that feature
-off. Settings → Privacy can export all your data or delete it.
+Permissions are asked for only when a feature needs them: Automation
+(to control Spotify) and, if you choose paste-on-click for clips,
+Accessibility. Settings can delete all local data.
 
 ## Contributing
 
-Issues and pull requests are welcome. See
-[CONTRIBUTING.md](CONTRIBUTING.md) for the basics, and
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how the code is
-organised.
+See [CONTRIBUTING.md](CONTRIBUTING.md). Bug reports and feature
+requests are welcome via GitHub issues.
 
 ## License
 
-[MIT](LICENSE)
+MIT — see [LICENSE](LICENSE).

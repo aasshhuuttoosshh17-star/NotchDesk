@@ -43,11 +43,8 @@ public struct HotkeyConflict: Sendable {
             self.shift = shift; self.key = key.lowercased()
         }
 
-        /// Stable string form, e.g. "option+shift:1" — the same format
-        /// settingsStore persists its shortcuts in. Workspaces store
-        /// their per-workspace shortcut in this form (SQLite `shortcut`
-        /// Column); the model exposes the parsed Shortcut through a
-        /// computed property. A shortcut with no modifiers encodes
+        /// Stable string form, e.g. "option+shift:1", as persisted
+        /// by SettingsStore. A shortcut with no modifiers encodes
         /// fine (":space") but is rejected by validation, not here.
         public var encoded: String {
             var mods: [String] = []

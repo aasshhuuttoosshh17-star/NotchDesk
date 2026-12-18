@@ -1,367 +1,494 @@
 import AppKit
 import SwiftUI
 
-/// The notch panel content.
-/// Collapsed: a pill with clock + timer + music glyph. Expanded: the full
-/// Panel with sidebar navigation and the active module.
-/// Glass lives on the panel shell only; content uses standard
-/// materials. Every icon-only button has a VoiceOver label.
+/// Root view: collapsed pill or expanded panel. Dark throughout.
 struct NotchPanelView: View {
     @ObservedObject var appState: AppState
-    /// Observed directly: the sidebar badge must update the
-    /// moment a notification posts. (AppState forwards
-    /// notifications since; direct observation stays
-    /// correct and costs nothing.)
-    @ObservedObject private var notifications: NotificationService
-    /// Observed directly: the pill's timer and music
-    /// glyphs read these services, and AppState deliberately
-    /// does not forward them (1 Hz / polling) — without this
-    /// the pill timer froze between unrelated publishes.
-    @ObservedObject private var timer: TimerService
-    @ObservedObject private var media: MediaService
-    @State private var query = ""
-    @State private var showOnboarding = false
+    @ObservedObject var settings: SettingsStore
+    @ObservedObject var media: MediaService
 
     init(appState: AppState) {
         self.appState = appState
-        _notifications = ObservedObject(wrappedValue: appState.notifications)
-        _timer = ObservedObject(wrappedValue: appState.timer)
-        _media = ObservedObject(wrappedValue: appState.media)
+        self.settings = appState.settings
+        self.media = appState.media
     }
 
     var body: some View {
-        // GlassEffectContainer groups the shell glass (spec
-        // ): nearby glass renders as one continuous surface instead
-        // of stacked glass-on-glass.
-        GlassEffectContainer(spacing: 0) {
-            Group {
-                if appState.panelVisible {
-                    expandedPanel
-                } else {
-                    collapsedPill
-                }
+        Group {
+            if appState.panelVisible {
+                ExpandedView(appState: appState)
+            } else {
+                PillView(appState: appState)
             }
         }
-        // The token itself honours Reduce Motion now.
-        .animation(DesignTokens.panelSpring, value: appState.panelVisible)
-        .preferredColorScheme(appState.settings.theme.colorScheme)
-        .onAppear {
-            // First run shows the onboarding tour (the view
-            // existed but was never presented anywhere).
-            // Expand BEFORE presenting — the sheet used to
-            // anchor on the collapsed 256×32 pill, hanging off a
-            // sliver at the top of the screen. Deferred one
-            // runloop turn: onAppear can fire while AppDelegate is
-            // still wiring the shell (state.notchPanel is assigned
-            // after the panel is created), and expandPanel needs
-            // the real panel to set the expanded frame, not just
-            // the panelVisible flag. By the next turn the shell
-            // exists, the frame is 560×480, and the sheet anchors
-            // on the expanded panel. Mac-verify: first launch
-            // shows the expanded panel with the tour sheet
-            // attached to it, centred, not clipped by the notch.
-            if !appState.settings.onboardingCompleted {
-                DispatchQueue.main.async {
-                    appState.expandPanel()
-                    showOnboarding = true
-                }
-            }
-        }
-        .sheet(isPresented: $showOnboarding) {
-            // Completion is marked only by an explicit
-            // finish/Skip/Try-it tap (onFinish), never by sheet
-            // dismissal — an Esc-dismissed first run shows again
-            // next launch instead of being silently consumed.
-            OnboardingView(isPresented: $showOnboarding, appState: appState) {
-                appState.settings.onboardingCompleted = true
-                appState.settings.save()
-            }
-        }
-        // The search command "Quit NotchDesk" asks first.
-        .confirmationDialog("Quit NotchDesk?", isPresented: $appState.showQuitConfirm) {
-            Button("Quit", role: .destructive) { NSApp.terminate(nil) }
-        } message: {
-            Text("Your notes, clipboard and settings are saved. You can reopen NotchDesk from the menu bar.")
-        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .preferredColorScheme(.dark)
+    }
+}
+
+// MARK: - Collapsed pill
+
+struct PillView: View {
+    @ObservedObject var appState: AppState
+    @ObservedObject var media: MediaService
+    @ObservedObject var metrics: SystemMetricsService
+    @State private var now = Date()
+    private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+
+    init(appState: AppState) {
+        self.appState = appState
+        self.media = appState.media
+        self.metrics = appState.metrics
     }
 
-    // MARK: - Collapsed pill
-
-    /// the next wall-clock minute boundary, so the pill
-    /// timelineView clock ticks exactly when the minute changes
-    /// instead of drifting up to a minute behind real time
-    /// (same helper as the dashboard clock).
-    private var nextMinuteBoundary: Date {
-        Calendar.current.nextDate(after: Date(), matching: DateComponents(second: 0),
-                                  matchingPolicy: .nextTime) ?? Date()
-    }
-
-    private var collapsedPill: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "capsule")
-                .accessibilityLabel("NotchDesk")
-            // The pill clock used to render Date once and
-            // never update — with no timer running, nothing
-            // playing and no notifications, the glanceable clock
-            // froze until something else ticked. TimelineView
-            // redraws every minute, aligned to the wall-clock
-            // minute boundary (same pattern as the dashboard
-            // clock).
-            TimelineView(.periodic(from: nextMinuteBoundary, by: 60)) { context in
-                Text(context.date, style: .time)
-                    .font(.system(size: DesignTokens.bodySize, weight: .medium, design: .rounded))
+    var body: some View {
+        Button {
+            appState.expandPanel()
+        } label: {
+            HStack(spacing: 10) {
+                Text(ClockFormat.time(now, settings: appState.settings, compact: true))
+                    .font(.system(size: 15, weight: .semibold, design: .rounded))
                     .monospacedDigit()
-            }
-            if timer.phase != .idle {
-                // The stopwatch counts up — the pill shows
-                // its elapsed time, not a 00:00 remaining time,
-                // and the VoiceOver label says "elapsed".
-                let isStopwatch = timer.phase == .stopwatch || timer.pausedPhase == .stopwatch
-                let shown = isStopwatch ? timer.stopwatchElapsed : timer.remaining
-                Label(formatRemaining(shown), systemImage: "timer")
-                    .font(.system(size: DesignTokens.bodySize, weight: .medium, design: .rounded))
-                    .monospacedDigit()
-                    .accessibilityLabel("Focus timer, \(formatRemaining(shown)) \(isStopwatch ? "elapsed" : "remaining")")
-            }
-            if let track = media.current, track.isPlaying {
-                Image(systemName: "music.note")
-                    .accessibilityLabel("Now playing")
-            }
-            // Unread notifications were invisible while
-            // collapsed — the badge existed only in the sidebar
-            // of the expanded panel. Bell + count, capped at 9+
-            // (the pill is glanceable; the exact count is in
-            // the panel).
-            if notifications.unreadCount > 0 {
-                HStack(spacing: 3) {
-                    Image(systemName: "bell.fill")
-                    Text(notifications.unreadCount > 9 ? "9+" : "\(notifications.unreadCount)")
-                        .font(.system(size: DesignTokens.captionSize, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white)
+                if appState.settings.showSpotifyInPill, let track = media.track {
+                    Image(systemName: track.isPlaying ? "music.note" : "pause.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(DesignTokens.spotifyGreen)
+                    Text(track.title)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(DesignTokens.secondaryText)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                if appState.settings.showStatsInPill {
+                    Text("CPU \(StatsFormat.percent(metrics.metrics.cpuPercent))")
+                        .font(.system(size: 11, weight: .medium, design: .rounded))
                         .monospacedDigit()
+                        .foregroundStyle(DesignTokens.tertiaryText)
                 }
-                .accessibilityLabel("\(notifications.unreadCount) unread notification\(notifications.unreadCount == 1 ? "" : "s")")
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.compact.down")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(DesignTokens.tertiaryText)
             }
-            // The collapsed pill must not look healthy while
-            // the database cannot open.
-            if appState.appStateStorageError != nil {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.orange)
-                    .accessibilityLabel("Your NotchDesk data could not be opened. Open the panel for recovery options.")
-            }
+            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(RoundedRectangle(cornerRadius: DesignTokens.pillCornerRadius,
+                                           style: .continuous))
         }
-        .padding(.horizontal, 12)
-        .frame(width: DesignTokens.pillSize.width, height: DesignTokens.pillSize.height)
-        .notchGlass(cornerRadius: DesignTokens.pillCornerRadius)
-        .onTapGesture { appState.expandPanel() }
-        // Drag the pill to move it. The tap gesture above
-        // consumes mouse events, so the NSPanel's own drag
-        // handling never sees a collapsed-pill drag; forward the
-        // SwiftUI drag to the panel instead. minimumDistance
-        // keeps a plain click a click (expand).
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 4)
-                .onChanged { value in
-                    appState.notchPanel?.pillDragChanged(translation: value.translation)
+        .buttonStyle(.plain)
+        .background(
+            RoundedRectangle(cornerRadius: DesignTokens.pillCornerRadius, style: .continuous)
+                .fill(Color.black))
+        .overlay(
+            RoundedRectangle(cornerRadius: DesignTokens.pillCornerRadius, style: .continuous)
+                .strokeBorder(DesignTokens.cardBorder, lineWidth: 1))
+        .onReceive(timer) { now = $0 }
+        .help("Open NotchDesk")
+    }
+}
+
+// MARK: - Expanded
+
+struct ExpandedView: View {
+    @ObservedObject var appState: AppState
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            Divider().overlay(DesignTokens.cardBorder)
+            Group {
+                switch appState.tab {
+                case .overview: OverviewView(appState: appState)
+                case .clips: ClipsView(appState: appState)
+                case .stats: StatsView(appState: appState)
+                case .settings: SettingsPanelView(appState: appState)
                 }
-                .onEnded { _ in
-                    appState.notchPanel?.pillDragEnded()
-                }
-        )
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .panelBackground(appearance: appState.settings.appearance,
+                         cornerRadius: DesignTokens.panelCornerRadius)
+        .padding(1)
     }
 
-    // MARK: - Expanded panel
-
-    private var expandedPanel: some View {
-        HStack(spacing: 0) {
-            sidebar
-            Divider()
-            content
-        }
-        // Sized from AppState, not the DesignTokens
-        // constant — the NSPanel publishes the compact size on
-        // small displays, and the view must match the window or
-        // it clips (or floats in a too-small window).
-        .frame(width: appState.expandedPanelSize.width, height: appState.expandedPanelSize.height)
-        .notchGlass(cornerRadius: DesignTokens.panelCornerRadius)
-        .onExitCommand { appState.collapsePanel() } // Esc closes, never quits
-    }
-
-    private var sidebar: some View {
-        VStack(spacing: 2) {
-            ForEach([Panel.dashboard, .search, .clipboard, .notes, .tasks, .timer,
-                     .monitoring, .music, .windows, .shelf, .snippets, .workspaces, .automation, .calendar, .notifications, .devtools]) { panel in
+    private var header: some View {
+        HStack(spacing: 6) {
+            ForEach(PanelTab.allCases, id: \.self) { tab in
                 Button {
-                    appState.activePanel = panel
+                    appState.tab = tab
                 } label: {
-                    ZStack(alignment: .topTrailing) {
-                        Label(panel.title, systemImage: panel.symbol)
-                            .labelStyle(.iconOnly)
-                            .frame(width: DesignTokens.controlSize, height: DesignTokens.controlSize)
-                            .background(appState.activePanel == panel ? Color.accentColor.opacity(0.2) : Color.clear,
-                                        in: RoundedRectangle(cornerRadius: DesignTokens.controlCornerRadius))
-                        // The unread badge lives on the bell
-                        // only — every other panel has no count to
-                        // show, and a badge on the wrong icon would
-                        // be a lie. Capped at 99 so a large count
-                        // never overflows the 28pt button.
-                        if panel == .notifications && notifications.unreadCount > 0 {
-                            Text(notifications.unreadCount > 99 ? "99+" : "\(notifications.unreadCount)")
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 4)
-                                .frame(minHeight: 14)
-                                .background(Color.red, in: Capsule())
-                                .offset(x: 4, y: -4)
-                        }
+                    HStack(spacing: 5) {
+                        Image(systemName: tab.icon).font(.system(size: 11, weight: .semibold))
+                        Text(tab.rawValue).font(.system(size: 12, weight: .semibold))
                     }
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 6)
+                    .background(Capsule().fill(appState.tab == tab
+                                               ? Color.white.opacity(0.16)
+                                               : Color.clear))
+                    .foregroundStyle(appState.tab == tab ? .white : DesignTokens.secondaryText)
+                    .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(panel == .notifications && notifications.unreadCount > 0
-                                    ? "Notifications, \(notifications.unreadCount) unread" : panel.title)
-                .help(panel.title)
             }
             Spacer()
             Button {
-                appState.activePanel = .settings
+                appState.collapsePanel()
             } label: {
-                Label("Settings", systemImage: "gearshape")
-                    .labelStyle(.iconOnly)
-                    .frame(width: DesignTokens.controlSize, height: DesignTokens.controlSize)
+                Image(systemName: "chevron.compact.up")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(DesignTokens.secondaryText)
+                    .frame(width: 30, height: 26)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Settings")
+            .help("Close")
         }
-        .padding(8)
-    }
-
-    @ViewBuilder
-    private var content: some View {
-        // While storage cannot open, every data panel is
-        // replaced by the data-error state — never empty panels
-        // pretending the user is new, never typing into a void.
-        // Settings stays reachable (export, support info).
-        if appState.appStateStorageError != nil && appState.activePanel != .settings {
-            DataErrorView(appState: appState)
-        } else {
-            panelContent
-        }
-    }
-
-    @ViewBuilder
-    private var panelContent: some View {
-        switch appState.activePanel {
-        case .dashboard: DashboardView(appState: appState)
-        case .search: SearchPanelView(appState: appState, query: $query)
-        case .clipboard: ClipboardPanelView(appState: appState)
-        case .notes: NotesPanelView(appState: appState)
-        case .tasks: TasksPanelView(appState: appState)
-        case .timer: TimerPanelView(appState: appState)
-        case .monitoring: MonitoringPanelView(appState: appState)
-        case .music: MusicPanelView(appState: appState)
-        case .windows: WindowsPanelView(appState: appState)
-        case .shelf: ShelfPanelView(appState: appState)
-        case .snippets: SnippetsPanelView(appState: appState)
-        case .workspaces: WorkspacesPanelView(appState: appState)
-        case .automation: AutomationPanelView(appState: appState)
-        case .calendar: CalendarPanelView(appState: appState)
-        case .notifications: NotificationsPanelView(appState: appState)
-        case .devtools: DevToolsPanelView(appState: appState)
-        case .settings: SettingsPanelView(appState: appState)
-        }
-    }
-
-    private func formatRemaining(_ seconds: TimeInterval) -> String {
-        let total = max(0, Int(seconds))
-        return String(format: "%d:%02d", total / 60, total % 60)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
     }
 }
 
-/// Per-panel load/save error banner: a failed load is not
-/// an empty list, and a failed save is never silent. `retry`
-/// Re-reads from disk; save errors clear on the next good write.
-struct ServiceErrorBanner: View {
-    let loadFailed: Bool
-    let loadMessage: String
-    let saveError: String?
-    let retry: () -> Void
+// MARK: - Overview: big clock + Spotify + headline stats
 
-    var body: some View {
-        if loadFailed {
-            HStack(spacing: 8) {
-                Label(loadMessage, systemImage: "exclamationmark.triangle")
-                    .font(.caption)
-                Spacer()
-                Button("Try again", action: retry).buttonStyle(.bordered)
-            }
-            .padding(.horizontal, 16)
-        } else if let saveError {
-            Label(saveError, systemImage: "exclamationmark.triangle")
-                .font(.caption)
-                .foregroundStyle(.red)
-                .padding(.horizontal, 16)
-        }
-    }
-}
-
-/// The data-error state (): shown instead of every
-/// data panel while the database cannot open or migrate. Copy,
-/// action and a way back — no dead end, and nothing here deletes
-/// data: "move aside" keeps the damaged file in Backups/.
-/// Content surface: standard materials only, glass stays on the
-/// Panel shell.
-struct DataErrorView: View {
+struct OverviewView: View {
     @ObservedObject var appState: AppState
-    @State private var showMoveAsideConfirm = false
-    @State private var recoveryError: String?
+    @ObservedObject var metrics: SystemMetricsService
+    @State private var now = Date()
+    private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+
+    init(appState: AppState) {
+        self.appState = appState
+        self.metrics = appState.metrics
+    }
 
     var body: some View {
-        VStack(spacing: 12) {
-            ContentUnavailableView(
-                "Your NotchDesk data couldn’t be opened",
-                systemImage: "exclamationmark.triangle",
-                description: Text("Your notes, clipboard history and other data are still on this Mac — NotchDesk just can’t read the database right now, so capture is paused and nothing new is being saved. Freeing up disk space and trying again fixes most cases."))
-            if let message = appState.storageErrorMessage {
-                Text(message)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-                    .multilineTextAlignment(.center)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                clock
+                SpotifyCard(appState: appState)
+                headlineStats
             }
-            Text("Database: \(Storage.databaseURL.path)")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .textSelection(.enabled)
-                .lineLimit(2)
+            .padding(16)
+        }
+        .onReceive(timer) { now = $0 }
+    }
+
+    private var clock: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(ClockFormat.time(now, settings: appState.settings))
+                    .font(.system(size: 64, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .tracking(-1.2)
+                    .foregroundStyle(.white)
+                if let ampm = ClockFormat.amPm(now, settings: appState.settings) {
+                    Text(ampm)
+                        .font(.system(size: 22, weight: .semibold, design: .rounded))
+                        .foregroundStyle(DesignTokens.secondaryText)
+                }
+                if appState.settings.showSeconds {
+                    Text(ClockFormat.seconds(now))
+                        .font(.system(size: 26, weight: .medium, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(DesignTokens.tertiaryText)
+                }
+            }
+            if appState.settings.showDate {
+                Text(ClockFormat.date(now))
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(DesignTokens.secondaryText)
+            }
+        }
+    }
+
+    private var headlineStats: some View {
+        let m = metrics.metrics
+        return HStack(spacing: 10) {
+            statTile("CPU", StatsFormat.percent(m.cpuPercent),
+                     m.perCorePercent.isEmpty ? "\(m.coreCount) cores" : "\(m.coreCount) cores")
+            statTile("Memory",
+                     "\(StatsFormat.gb(m.memoryUsedGB))",
+                     "of \(StatsFormat.gb(m.memoryTotalGB)) · \(StatsFormat.gb(m.memoryFreeGB)) free")
+            statTile("Battery", StatsFormat.percent(m.batteryPercent),
+                     batteryDetail(m))
+            statTile("Disk", StatsFormat.gb(m.diskFreeGB),
+                     "free of \(StatsFormat.gb(m.diskTotalGB))")
+        }
+    }
+
+    private func batteryDetail(_ m: SystemMetricsService.Metrics) -> String {
+        if m.batteryCharged == true { return "fully charged" }
+        if m.batteryCharging == true {
+            return "charging · \(StatsFormat.minutes(m.batteryMinutesRemaining)) to full"
+        }
+        if m.batteryPercent == nil { return "no battery" }
+        return "\(StatsFormat.minutes(m.batteryMinutesRemaining)) left"
+    }
+
+    private func statTile(_ label: String, _ value: String, _ detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label.uppercased())
+                .font(.system(size: 10, weight: .semibold))
+                .tracking(0.6)
+                .foregroundStyle(DesignTokens.tertiaryText)
+            Text(value)
+                .font(.system(size: 19, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+            Text(detail)
+                .font(.system(size: 11))
+                .monospacedDigit()
+                .foregroundStyle(DesignTokens.secondaryText)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .padding(11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .card()
+    }
+}
+
+// MARK: - Spotify card
+
+struct SpotifyCard: View {
+    @ObservedObject var appState: AppState
+    @ObservedObject var media: MediaService
+    @State private var now = Date()
+    @State private var seeking: Double?
+    private let timer = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
+
+    init(appState: AppState) {
+        self.appState = appState
+        self.media = appState.media
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                Button("Try again") {
-                    recoveryError = appState.retryStorage() ? nil
-                        : "Still couldn’t open the database. Your data has not been touched."
+                Image(systemName: "music.note")
+                    .foregroundStyle(DesignTokens.spotifyGreen)
+                Text("SPOTIFY")
+                    .font(.system(size: 10, weight: .semibold))
+                    .tracking(0.6)
+                    .foregroundStyle(DesignTokens.tertiaryText)
+                Spacer()
+                if media.spotifyRunning {
+                    Button("Open Spotify") { media.openSpotify() }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(DesignTokens.secondaryText)
                 }
-                .buttonStyle(.borderedProminent)
-                Button("Reveal in Finder") {
-                    NSWorkspace.shared.activateFileViewerSelecting([Storage.databaseURL])
-                }
-                .buttonStyle(.bordered)
-                Button("Move aside and start fresh…") { showMoveAsideConfirm = true }
-                    .buttonStyle(.bordered)
             }
-            if let recoveryError {
-                Text(recoveryError)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-                    .multilineTextAlignment(.center)
+            if !media.spotifyInstalled {
+                Text("Spotify isn't installed on this Mac.")
+                    .foregroundStyle(DesignTokens.secondaryText)
+            } else if media.permission == .denied {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("NotchDesk needs permission to control Spotify.")
+                        .foregroundStyle(.white)
+                    Text("System Settings → Privacy & Security → Automation → NotchDesk → Spotify: on.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(DesignTokens.secondaryText)
+                    Button("Open System Settings") { media.openAutomationSettings() }
+                        .buttonStyle(.borderedProminent)
+                }
+            } else if let track = media.track {
+                trackView(track)
+            } else {
+                HStack(spacing: 12) {
+                    artworkPlaceholder
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(media.spotifyRunning ? "Nothing playing" : "Spotify isn't running")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.white)
+                        Text("Press play to start Spotify.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(DesignTokens.secondaryText)
+                    }
+                    Spacer()
+                    transportButton("play.fill", size: 22) { media.togglePlayPause() }
+                }
+            }
+            if let error = media.lastError, media.permission != .denied {
+                Text(error)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.orange)
             }
         }
-        .padding(20)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .confirmationDialog("Move the damaged database aside?",
-                            isPresented: $showMoveAsideConfirm) {
-            Button("Move aside and start fresh", role: .destructive) {
-                recoveryError = appState.moveDatabaseAsideAndRetry()
+        .padding(14)
+        .card()
+        .onReceive(timer) { now = $0 }
+        .onAppear { media.refresh(); media.checkPermission() }
+    }
+
+    private var artworkPlaceholder: some View {
+        RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .fill(Color.white.opacity(0.08))
+            .frame(width: 64, height: 64)
+            .overlay(Image(systemName: "music.note")
+                .font(.system(size: 24))
+                .foregroundStyle(DesignTokens.tertiaryText))
+    }
+
+    private func trackView(_ track: MediaService.Track) -> some View {
+        let position = seeking ?? MediaService.interpolatedPosition(of: track, now: now)
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 14) {
+                if appState.settings.showArtwork {
+                    if let artwork = media.artwork {
+                        Image(nsImage: artwork)
+                            .resizable()
+                            .aspectRatio(contentMode: .fill)
+                            .frame(width: 72, height: 72)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    } else {
+                        artworkPlaceholder
+                    }
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(track.title)
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                    Text(track.artist)
+                        .font(.system(size: 13))
+                        .foregroundStyle(DesignTokens.secondaryText)
+                        .lineLimit(1)
+                    if !track.album.isEmpty {
+                        Text(track.album)
+                            .font(.system(size: 12))
+                            .foregroundStyle(DesignTokens.tertiaryText)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 0)
             }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("The current database file is moved into the Backups folder next to it — it is not deleted, and support may still be able to recover your data from it. NotchDesk then starts with a new, empty database, so your panels will look empty until the old file is restored.")
+            VStack(spacing: 4) {
+                Slider(value: Binding(
+                    get: { position },
+                    set: { seeking = $0 }),
+                       in: 0...max(track.durationSeconds, 1),
+                       onEditingChanged: { editing in
+                           if !editing, let target = seeking {
+                               media.seek(to: target)
+                               seeking = nil
+                           }
+                       })
+                .tint(DesignTokens.spotifyGreen)
+                HStack {
+                    Text(StatsFormat.trackTime(position))
+                    Spacer()
+                    Text(StatsFormat.trackTime(track.durationSeconds))
+                }
+                .font(.system(size: 11, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(DesignTokens.tertiaryText)
+            }
+            HStack(spacing: 18) {
+                toggleButton("shuffle", active: track.shuffling,
+                             enabled: track.shuffleEnabled) { media.toggleShuffle() }
+                Spacer()
+                transportButton("backward.fill", size: 20) { media.previous() }
+                transportButton(track.isPlaying ? "pause.fill" : "play.fill", size: 30) {
+                    media.togglePlayPause()
+                }
+                transportButton("forward.fill", size: 20) { media.next() }
+                Spacer()
+                toggleButton("repeat", active: track.repeating,
+                             enabled: track.repeatEnabled) { media.toggleRepeat() }
+            }
+            HStack(spacing: 8) {
+                Image(systemName: "speaker.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(DesignTokens.tertiaryText)
+                Slider(value: Binding(
+                    get: { Double(track.volume) },
+                    set: { media.setVolume(Int($0)) }),
+                       in: 0...100)
+                .tint(.white.opacity(0.7))
+                Text("\(track.volume)")
+                    .font(.system(size: 11, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(DesignTokens.tertiaryText)
+                    .frame(width: 26, alignment: .trailing)
+            }
         }
+    }
+
+    private func transportButton(_ icon: String, size: CGFloat,
+                                 action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: size, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 48, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func toggleButton(_ icon: String, active: Bool, enabled: Bool,
+                              action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(active ? DesignTokens.spotifyGreen : DesignTokens.tertiaryText)
+                .frame(width: 36, height: 36)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.35)
+    }
+}
+
+// MARK: - Clock formatting
+
+enum ClockFormat {
+    static func uses24Hour(settings: SettingsStore) -> Bool {
+        switch settings.clockFormat {
+        case "24": return true
+        case "12": return false
+        default:
+            let format = DateFormatter.dateFormat(
+                fromTemplate: "j", options: 0, locale: .current) ?? "h"
+            return !format.contains("a")
+        }
+    }
+
+    static func time(_ date: Date, settings: SettingsStore, compact: Bool = false) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        if uses24Hour(settings: settings) {
+            f.dateFormat = compact ? "HH:mm" : "HH:mm"
+        } else {
+            f.dateFormat = "h:mm"
+        }
+        return f.string(from: date)
+    }
+
+    static func amPm(_ date: Date, settings: SettingsStore) -> String? {
+        guard !uses24Hour(settings: settings) else { return nil }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "a"
+        return f.string(from: date)
+    }
+
+    static func seconds(_ date: Date) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "ss"
+        return f.string(from: date)
+    }
+
+    static func date(_ date: Date) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "EEEE, d MMMM yyyy"
+        return f.string(from: date)
     }
 }

@@ -1,200 +1,286 @@
 import AppKit
 import SwiftUI
 
-/// The floating notch panel.
+/// Geometry of the camera notch on one screen, derived — never hardcoded.
+struct NotchGeometry: Equatable {
+    var notchRect: NSRect
+    var menuBarHeight: CGFloat
+    var hasNotch: Bool
+
+    static func forScreen(_ screen: NSScreen) -> NotchGeometry {
+        let safeTop = screen.safeAreaInsets.top
+        let menuBand = max(0, screen.frame.maxY - screen.visibleFrame.maxY)
+        if safeTop > 0,
+           let left = screen.auxiliaryTopLeftArea,
+           let right = screen.auxiliaryTopRightArea {
+            let rect = NSRect(x: left.maxX,
+                              y: screen.frame.maxY - safeTop,
+                              width: max(0, right.minX - left.maxX),
+                              height: safeTop)
+            return NotchGeometry(notchRect: rect, menuBarHeight: menuBand, hasNotch: true)
+        }
+        return NotchGeometry(notchRect: .zero, menuBarHeight: menuBand, hasNotch: false)
+    }
+}
+
+/// Hosting view that takes the first click. In a non-activating panel of
+/// an accessory app every click is a "first mouse" click; without this,
+/// buttons appear to ignore clicks.
+final class NotchHostingView<Content: View>: NSHostingView<Content> {
+    var wantsKeyboard = false
+    var onHoverChange: ((Bool) -> Void)?
+    private var tracking: NSTrackingArea?
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override var needsPanelToBecomeKey: Bool { wantsKeyboard }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: .zero,
+                                  options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        tracking = area
+    }
+    override func mouseEntered(with event: NSEvent) { onHoverChange?(true) }
+    override func mouseExited(with event: NSEvent) { onHoverChange?(false) }
+}
+
+/// The floating panel, hanging directly underneath the camera notch.
 ///
-/// There is no Dynamic Island framework on macOS, so the notch is
-/// just a small always-on-top window: a borderless, non-activating
-/// NSPanel at status-bar level that joins all Spaces and stays
-/// visible over full-screen apps.
+/// Click reliability, by construction:
+/// - borderless non-activating panel, level above the menu bar (set last;
+///   isFloatingPanel would reset it), ignoresMouseEvents permanently false
+/// - gated key status: canBecomeKey only while expanded, so text fields
+///   work without stealing focus while collapsed
+/// - hosting view accepts first mouse, sizingOptions empty, pinned to the
+///   content view: window frame == visible panel == hit area
+/// - no drag-to-move and no window-background dragging to swallow presses
+/// - constrainFrameRect override so AppKit never evicts it below the
+///   menu bar on wake / display change
 final class NotchPanel: NSPanel {
     private let appState: AppState
-    private var hostingView: NSHostingView<NotchPanelView>?
-    private var isExpanded = false
-    /// Drag tracking: where the mouse was when the drag started, and where
-    /// the panel was. A press without movement is a click (expand), a
-    /// movement is a drag.
-    private var dragStartMouse: NSPoint?
-    private var dragStartOrigin: NSPoint?
-    private var dragMoved = false
-    /// Click-outside collapse: a global mouse
-    /// monitor installed only while expanded. It sees clicks in
-    /// OTHER apps (clicks on our own panel, sheets, save panels
-    /// and menu-bar item are local and never reach it), so the
-    /// panel collapses when the user clicks away.
-    private var outsideClickMonitor: Any?
-    private var outsideMouseDown: NSPoint?
+    private var hosting: NotchHostingView<NotchPanelView>?
+    private(set) var isExpanded = false
+    private var allowsKey = false
+    private nonisolated(unsafe) var outsideClickMonitor: Any?
+    private var hoverWork: DispatchWorkItem?
+    private var openedByHover = false
+    private nonisolated(unsafe) var screenObserver: NSObjectProtocol?
+
+    override var canBecomeKey: Bool { allowsKey }
+    override var canBecomeMain: Bool { false }
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        frameRect
+    }
 
     init(appState: AppState) {
         self.appState = appState
-        super.init(
-            contentRect: NSRect(origin: .zero, size: DesignTokens.pillSize),
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-        isFloatingPanel = true
-        level = .statusBar
-        collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary]
-        hidesOnDeactivate = false
-        hasShadow = true
-        backgroundColor = .clear
+        super.init(contentRect: NSRect(origin: .zero,
+                                       size: CGSize(width: DesignTokens.pillMinWidth,
+                                                    height: DesignTokens.pillHeight)),
+                   styleMask: [.borderless, .nonactivatingPanel],
+                   backing: .buffered, defer: false)
         isOpaque = false
+        backgroundColor = .clear
+        hasShadow = false
+        appearance = NSAppearance(named: .darkAqua)
+        hidesOnDeactivate = false
+        isReleasedWhenClosed = false
+        isMovable = false
+        isMovableByWindowBackground = false
         ignoresMouseEvents = false
-        // Liquid Glass shell: the hosting view draws the glass; the panel
-        // itself stays transparent (glass on the functional layer).
-        let view = NotchPanelView(appState: appState)
-        let hosting = NSHostingView(rootView: view)
+        acceptsMouseMovedEvents = true
+        becomesKeyOnlyIfNeeded = true
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        level = .statusBar // above menu bar (24); set last, never isFloatingPanel
+
+        let hosting = NotchHostingView(rootView: NotchPanelView(appState: appState))
+        hosting.sizingOptions = []
         hosting.translatesAutoresizingMaskIntoConstraints = false
-        contentView = hosting
-        hostingView = hosting
-        positionCollapsed()
-    }
-
-    /// The screen the panel belongs on: the one under the mouse, falling
-    /// back to the main screen (the old code always used
-    /// NSScreen.main, which is wrong on external-display-only Macs and on
-    /// multi-monitor setups where the user works on another screen).
-    /// Used only while dragging (the panel follows the mouse) and as the
-    /// fallback for a panel with no home yet.
-    private func targetScreen() -> NSScreen? {
-        let mouse = NSEvent.mouseLocation
-        return NSScreen.screens.first { NSPointInRect(mouse, $0.frame) } ?? NSScreen.main
-    }
-
-    /// The screen the panel belongs on — the one containing
-    /// the saved pill position. The old code called targetScreen
-    /// on every collapse/expand, so moving the mouse to another
-    /// display teleported the pill there: the saved position was
-    /// clamped to the mouse's screen. The pill's home is where the
-    /// Pill is. The mouse's screen is only the fallback for a first
-    /// launch (no saved position) or a disconnected display (the
-    /// saved position is on no screen any more).
-    private func homeScreen() -> NSScreen? {
-        if let saved = appState.settings.notchPosition,
-           let screen = NSScreen.screens.first(where: { NSPointInRect(saved, $0.frame) }) {
-            return screen
+        hosting.onHoverChange = { [weak self] inside in self?.hoverChanged(inside) }
+        if let contentView {
+            contentView.addSubview(hosting)
+            NSLayoutConstraint.activate([
+                hosting.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+                hosting.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+                hosting.topAnchor.constraint(equalTo: contentView.topAnchor),
+                hosting.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            ])
         }
-        return targetScreen()
-    }
+        self.hosting = hosting
 
-    /// Clamps a panel rect inside the given screen's visible frame so the
-    /// Panel can never be dragged off-screen.
-    private func clampedRect(_ rect: NSRect, on screen: NSScreen) -> NSRect {
-        let visible = screen.visibleFrame
-        var origin = rect.origin
-        origin.x = min(max(origin.x, visible.minX), max(visible.minX, visible.maxX - rect.width))
-        origin.y = min(max(origin.y, visible.minY), max(visible.minY, visible.maxY - rect.height))
-        return NSRect(origin: origin, size: rect.size)
-    }
-
-    /// Centres the pill under the camera housing on the target screen —
-    /// or restores the user's dragged position ("remembers
-    /// position"). On a non-notch Mac the pill still centres at the top —
-    /// first-class fallback, not an afterthought.
-    func positionCollapsed() {
-        guard let screen = homeScreen() else { return }
-        let frame = screen.frame
-        let size = DesignTokens.pillSize
-        let origin: NSPoint
-        if let saved = appState.settings.notchPosition {
-            origin = saved
-        } else {
-            origin = NSPoint(x: frame.midX - size.width / 2, y: frame.maxY - size.height - 4)
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil, queue: .main) { [weak self] _ in
+            self?.reposition()
         }
-        setFrame(clampedRect(NSRect(origin: origin, size: size), on: screen), display: true)
+        reposition()
     }
 
-    func positionExpanded() {
-        guard let screen = homeScreen() else { return }
-        let frame = screen.frame
-        // Small displays get the compact panel instead of a
-        // 560×480 frame whose top is clamped off-screen. The size
-        // is published first so the SwiftUI view sizes itself to
-        // the same frame the window takes.
-        let size = DesignTokens.panelSize(forVisibleFrame: screen.visibleFrame)
-        appState.expandedPanelSize = size
-        // Keep the panel centred on the pill's centre-x, so it expands
-        // from where the user put the pill.
-        let pillCentreX: NSPoint
-        if let saved = appState.settings.notchPosition {
-            pillCentreX = NSPoint(x: saved.x + DesignTokens.pillSize.width / 2, y: saved.y)
-        } else {
-            pillCentreX = NSPoint(x: frame.midX, y: 0)
-        }
-        let origin = NSPoint(x: pillCentreX.x - size.width / 2, y: frame.maxY - size.height - 8)
-        setFrame(clampedRect(NSRect(origin: origin, size: size), on: screen), display: true)
+    deinit {
+        if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
+        removeOutsideClickMonitor()
     }
+
+    // MARK: - Screen + geometry
+
+    /// The screen the panel lives on: the notched built-in display if
+    /// there is one, else the built-in, else main/first. Never
+    /// NSScreen.main alone (arbitrary for an accessory app).
+    func targetScreen() -> NSScreen? {
+        let screens = NSScreen.screens
+        if let notched = screens.first(where: { $0.safeAreaInsets.top > 0 }) {
+            return notched
+        }
+        if let builtin = screens.first(where: { screen in
+            guard let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
+            else { return false }
+            return CGDisplayIsBuiltin(CGDirectDisplayID(id.uint32Value)) != 0
+        }) { return builtin }
+        return NSScreen.main ?? screens.first
+    }
+
+    /// Frame for a given size, centred on the notch and hanging directly
+    /// below it. On a screen without a notch, centred below the menu bar.
+    func frame(for size: CGSize, on screen: NSScreen) -> NSRect {
+        let geo = NotchGeometry.forScreen(screen)
+        let centreX = geo.hasNotch ? geo.notchRect.midX : screen.frame.midX
+        let topY = geo.hasNotch ? geo.notchRect.minY : screen.visibleFrame.maxY
+        var origin = NSPoint(x: centreX - size.width / 2, y: topY - size.height)
+        origin.x = min(max(origin.x, screen.frame.minX + 4),
+                       max(screen.frame.minX + 4, screen.frame.maxX - size.width - 4))
+        origin.y = max(origin.y, screen.visibleFrame.minY + 4)
+        return NSRect(origin: origin, size: size)
+    }
+
+    private func pillSize(on screen: NSScreen) -> CGSize {
+        let geo = NotchGeometry.forScreen(screen)
+        let width = geo.hasNotch
+            ? max(DesignTokens.pillMinWidth, geo.notchRect.width + 150)
+            : DesignTokens.pillMinWidth
+        return CGSize(width: width, height: DesignTokens.pillHeight)
+    }
+
+    func reposition() {
+        guard let screen = targetScreen() else { orderOut(nil); return }
+        let size = isExpanded
+            ? DesignTokens.panelSize(width: appState.settings.panelWidth,
+                                     visibleFrame: screen.visibleFrame)
+            : pillSize(on: screen)
+        if isExpanded { appState.expandedPanelSize = size }
+        setFrame(frame(for: size, on: screen), display: true)
+    }
+
+    // MARK: - Expand / collapse
 
     func showCollapsed() {
         isExpanded = false
+        openedByHover = false
+        allowsKey = false
+        hosting?.wantsKeyboard = false
         removeOutsideClickMonitor()
-        positionCollapsed()
+        reposition()
         orderFrontRegardless()
     }
 
-    func expand() {
+    func expand(byHover: Bool = false) {
+        guard let screen = targetScreen() else { return }
+        openedByHover = byHover
         isExpanded = true
-        positionExpanded()
-        orderFrontRegardless()
+        let size = DesignTokens.panelSize(width: appState.settings.panelWidth,
+                                          visibleFrame: screen.visibleFrame)
+        appState.expandedPanelSize = size
+        let target = frame(for: size, on: screen)
+        if byHover {
+            // Hover never steals keystrokes.
+            orderFrontRegardless()
+            animateFrame(to: target)
+        } else {
+            allowsKey = true
+            hosting?.wantsKeyboard = true
+            animateFrame(to: target)
+            makeKeyAndOrderFront(nil)
+        }
         appState.panelVisible = true
         installOutsideClickMonitor()
     }
 
     func collapse() {
         isExpanded = false
+        openedByHover = false
+        allowsKey = false
+        hosting?.wantsKeyboard = false
         removeOutsideClickMonitor()
-        positionCollapsed()
+        if isKeyWindow { resignKey() }
+        if let screen = targetScreen() {
+            animateFrame(to: frame(for: pillSize(on: screen), on: screen))
+        }
         appState.panelVisible = false
-        // Focus returns to the previous app by itself: a non-activating
-        // Panel never took focus, so there is nothing to restore. The old
-        // code called NSApp.hide(nil) here, which hid the whole accessory
-        // app — the menu-bar item/panel could disappear and the next
-        // Hotkey might not fire while hidden. Removed.
     }
 
-    deinit { removeOutsideClickMonitor() }
-
-    // MARK: - Click-outside collapse
-
-    /// whether a mouse down/up pair outside the panel should
-    /// collapse it. A plain click (down and up both outside,
-    /// barely moved) collapses. A drag never does: dragging a
-    /// file from Finder to the shelf starts with a mousedown
-    /// outside, and collapsing then would make the drop
-    /// impossible. A sheet attached to the panel (onboarding,
-    /// task editor) also blocks collapse — the
-    /// Panel must not shrink out from under its own sheet.
-    /// Pure, so the rule is testable without a window server.
-    static func shouldCollapseForOutsideClick(down: NSPoint, up: NSPoint,
-                                              panelFrame: NSRect,
-                                              hasAttachedSheet: Bool) -> Bool {
-        guard !hasAttachedSheet else { return false }
-        guard !panelFrame.contains(down), !panelFrame.contains(up) else { return false }
-        let moved = hypot(up.x - down.x, up.y - down.y)
-        return moved < 4
+    private func animateFrame(to target: NSRect) {
+        if DesignTokens.reduceMotion {
+            setFrame(target, display: true)
+            return
+        }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.22
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            animator().setFrame(target, display: true)
+        }
     }
+
+    // MARK: - Hover
+
+    private func hoverChanged(_ inside: Bool) {
+        hoverWork?.cancel()
+        if inside {
+            guard !isExpanded, appState.settings.hoverExpand else { return }
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, !self.isExpanded,
+                      self.frame.insetBy(dx: -2, dy: -2).contains(NSEvent.mouseLocation)
+                else { return }
+                self.appState.expandPanel(byHover: true)
+            }
+            hoverWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
+        } else {
+            guard isExpanded, openedByHover else { return }
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, self.isExpanded, self.openedByHover,
+                      !self.frame.insetBy(dx: -6, dy: -6).contains(NSEvent.mouseLocation)
+                else { return }
+                self.appState.collapsePanel()
+            }
+            hoverWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.28, execute: work)
+        }
+    }
+
+    /// A click inside pins a hover-opened panel and gives it key status,
+    /// so typing and buttons behave normally from then on.
+    func pinFromClick() {
+        guard isExpanded else { return }
+        openedByHover = false
+        if !allowsKey {
+            allowsKey = true
+            hosting?.wantsKeyboard = true
+            makeKeyAndOrderFront(nil)
+        }
+    }
+
+    // MARK: - Click outside / Esc
 
     private func installOutsideClickMonitor() {
         removeOutsideClickMonitor()
+        guard appState.settings.collapseOnOutsideClick else { return }
         outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(
-            matching: [.leftMouseDown, .rightMouseDown, .leftMouseUp, .rightMouseUp]
-        ) { [weak self] event in
-            guard let self else { return }
-            switch event.type {
-            case .leftMouseDown, .rightMouseDown:
-                self.outsideMouseDown = NSEvent.mouseLocation
-            case .leftMouseUp, .rightMouseUp:
-                guard let down = self.outsideMouseDown else { return }
-                self.outsideMouseDown = nil
-                if Self.shouldCollapseForOutsideClick(
-                    down: down, up: NSEvent.mouseLocation,
-                    panelFrame: self.frame,
-                    hasAttachedSheet: self.attachedSheet != nil) {
-                    self.appState.collapsePanel()
-                }
-            default:
-                break
+            matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in
+            guard let self, self.isExpanded else { return }
+            if !self.frame.contains(NSEvent.mouseLocation) {
+                self.appState.collapsePanel()
             }
         }
     }
@@ -204,102 +290,24 @@ final class NotchPanel: NSPanel {
             NSEvent.removeMonitor(monitor)
             outsideClickMonitor = nil
         }
-        outsideMouseDown = nil
     }
 
-    /// Persists the pill position. The expanded panel's origin
-    /// is derived from the pill position, so only the pill origin is stored.
-    private func savePosition() {
-        appState.settings.notchPosition = frame.origin
-        appState.settings.save()
-    }
-
-    // MARK: - Collapsed pill drag
-
-    /// The collapsed pill's SwiftUI tap gesture consumes mouse
-    /// events, so the window-level mouseDown/Dragged below never
-    /// fire while collapsed. The pill view therefore forwards its
-    /// DragGesture here. Translation is SwiftUI points (y down);
-    /// window origin is y up.
-    private var pillDragStartOrigin: NSPoint?
-
-    func pillDragChanged(translation: CGSize) {
-        if pillDragStartOrigin == nil { pillDragStartOrigin = frame.origin }
-        guard let start = pillDragStartOrigin, let screen = targetScreen() else { return }
-        let origin = NSPoint(x: start.x + translation.width,
-                             y: start.y - translation.height)
-        setFrame(clampedRect(NSRect(origin: origin, size: DesignTokens.pillSize),
-                             on: screen), display: true)
-    }
-
-    func pillDragEnded() {
-        pillDragStartOrigin = nil
-        savePosition()
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        // Record for a possible drag. A plain click (no movement) expands
-        // the collapsed pill; a drag moves the panel instead.
-        dragStartMouse = NSEvent.mouseLocation
-        dragStartOrigin = frame.origin
-        dragMoved = false
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-        guard let startMouse = dragStartMouse, let startOrigin = dragStartOrigin else { return }
-        let current = NSEvent.mouseLocation
-        let delta = NSPoint(x: current.x - startMouse.x, y: current.y - startMouse.y)
-        if abs(delta.x) > 2 || abs(delta.y) > 2 { dragMoved = true }
-        guard dragMoved, let screen = targetScreen() else { return }
-        // While expanded the drag clamps to the size the
-        // Panel actually has (compact on a small display), not the
-        // full size — otherwise a compact panel would be clamped
-        // as if it were 560 wide.
-        let size = isExpanded ? appState.expandedPanelSize : DesignTokens.pillSize
-        let origin = NSPoint(x: startOrigin.x + delta.x, y: startOrigin.y + delta.y)
-        setFrame(clampedRect(NSRect(origin: origin, size: size), on: screen), display: true)
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        if dragMoved {
-            // A drag sets the pill position: derive it from the current
-            // frame (if expanded, convert back to the pill origin so the
-            // Pill reappears where the panel was).
-            if isExpanded {
-                // Derive the pill origin from the dragged
-                // frame's actual origin — the old code took y from
-                // frame.maxY, which always put the pill at the top
-                // edge of where the panel was, discarding how far
-                // down the panel had been dragged. The pill now
-                // reappears at the dragged frame's origin,
-                // clamped to its home screen.
-                let pillOrigin = NSPoint(
-                    x: frame.midX - DesignTokens.pillSize.width / 2,
-                    y: frame.origin.y)
-                if let screen = homeScreen() {
-                    appState.settings.notchPosition = clampedRect(
-                        NSRect(origin: pillOrigin, size: DesignTokens.pillSize),
-                        on: screen).origin
-                } else {
-                    appState.settings.notchPosition = pillOrigin
-                }
-            } else {
-                savePosition()
-            }
-            appState.settings.save()
-        } else if !isExpanded {
-            // Through AppState, so the
-            // due-task check runs on a pill click exactly as on
-            // the hotkey.
-            appState.expandPanel()
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown || event.type == .rightMouseDown {
+            pinFromClick()
         }
-        dragStartMouse = nil
-        dragStartOrigin = nil
-        dragMoved = false
+        super.sendEvent(event)
     }
 
     override func cancelOperation(_ sender: Any?) {
-        // Esc closes the panel, never quits the app (rule 20).
         appState.collapsePanel()
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53 { // Esc
+            appState.collapsePanel()
+        } else {
+            super.keyDown(with: event)
+        }
     }
 }
