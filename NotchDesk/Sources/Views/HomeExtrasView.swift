@@ -10,11 +10,13 @@ struct WeatherLineView: View {
         Group {
             switch weather.state {
             case .ready(let reading):
-                HStack(spacing: 4) {
+                // Icon, temperature, location — nothing else
+                // (no condition text like "Partly cloudy").
+                HStack(spacing: 5) {
                     Image(systemName: reading.symbol)
                         .font(.system(size: 12.5))
                         .foregroundStyle(.yellow)
-                    Text("\(reading.temperatureText) \(reading.condition)")
+                    Text(reading.temperatureText)
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(.white)
                         .lineLimit(1)

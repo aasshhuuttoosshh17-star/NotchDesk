@@ -105,7 +105,10 @@ struct ShelfView: View {
         .card()
         .contentShape(Rectangle())
         .onDrag {
-            NSItemProvider(contentsOf: shelf.url(for: item))
+            // Pin the panel open for the whole drag session;
+            // NotchPanel unpins when the mouse is released.
+            appState.pinForDrag()
+            return NSItemProvider(contentsOf: shelf.url(for: item))
                 ?? NSItemProvider()
         }
         .onTapGesture(count: 2) { shelf.open(item) }

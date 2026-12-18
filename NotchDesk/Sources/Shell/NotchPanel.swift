@@ -29,10 +29,63 @@ struct NotchGeometry: Equatable {
 final class NotchHostingView<Content: View>: NSHostingView<Content> {
     var wantsKeyboard = false
     var onHoverChange: ((Bool) -> Void)?
+    /// A file/image drag entered the panel (collapsed notch,
+    /// hover peek or expanded): pin the panel open, and open
+    /// the Shelf if it wasn't already expanded.
+    var onDragEntered: (() -> Void)?
+    /// Drop landed while not on the expanded Shelf tab: the
+    /// panel adds the files itself and returns true. Returning
+    /// false lets SwiftUI's onDrop (expanded Shelf) handle it.
+    var onDragDrop: ((NSDraggingInfo) -> Bool)?
+    var onDragEnded: (() -> Void)?
     private var tracking: NSTrackingArea?
+
+    /// Types the notch itself accepts, in every panel state, so
+    /// dragging a screenshot/file onto the collapsed notch or
+    /// hover peek opens the Shelf instead of doing nothing.
+    static var dragTypes: [NSPasteboard.PasteboardType] {
+        [.fileURL, .png, .tiff]
+    }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override var needsPanelToBecomeKey: Bool { wantsKeyboard }
+
+    // SwiftUI registers/unregisters its own drop types as the
+    // Shelf's onDrop appears and disappears; always keep the
+    // notch's own types registered alongside them.
+    override func registerForDraggedTypes(
+        _ newTypes: [NSPasteboard.PasteboardType]) {
+        super.registerForDraggedTypes(
+            Array(Set(newTypes + Self.dragTypes)))
+    }
+
+    override func unregisterDraggedTypes() {
+        super.registerForDraggedTypes(Self.dragTypes)
+    }
+
+    override func draggingEntered(
+        _ sender: NSDraggingInfo) -> NSDragOperation {
+        onDragEntered?()
+        let operation = super.draggingEntered(sender)
+        return operation.isEmpty ? .copy : operation
+    }
+
+    override func draggingUpdated(
+        _ sender: NSDraggingInfo) -> NSDragOperation {
+        let operation = super.draggingUpdated(sender)
+        return operation.isEmpty ? .copy : operation
+    }
+
+    override func performDragOperation(
+        _ sender: NSDraggingInfo) -> Bool {
+        if let onDragDrop, onDragDrop(sender) { return true }
+        return super.performDragOperation(sender)
+    }
+
+    override func draggingEnded(_ sender: NSDraggingInfo) {
+        super.draggingEnded(sender)
+        onDragEnded?()
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -74,6 +127,15 @@ final class NotchPanel: NSPanel {
     private var allowsKey = false
     private nonisolated(unsafe) var outsideClickMonitor: Any?
     private var hoverWork: DispatchWorkItem?
+    /// A left press began outside the expanded panel. It might
+    /// be a plain outside click (collapse on release) or the
+    /// start of a file drag into the Shelf (must stay open) —
+    /// indistinguishable at mouse-down, so the collapse decision
+    /// is deferred until the button is released. Collapsing on
+    /// mouse-down was why clicking to drag a screenshot/file
+    /// closed the notch before the drag even started.
+    private var outsidePressPending = false
+    private var dragPollWork: DispatchWorkItem?
     /// Reveal bookkeeping: hover exits synthesised during the
     /// reveal transform are deferred until it settles.
     private var animatingUntil = Date.distantPast
@@ -112,6 +174,12 @@ final class NotchPanel: NSPanel {
         hosting.sizingOptions = []
         hosting.translatesAutoresizingMaskIntoConstraints = false
         hosting.onHoverChange = { [weak self] inside in self?.hoverChanged(inside) }
+        hosting.onDragEntered = { [weak self] in self?.dragEnteredPanel() }
+        hosting.onDragDrop = { [weak self] sender in
+            self?.handlePanelDrop(sender) ?? false
+        }
+        hosting.onDragEnded = { [weak self] in self?.finishDragPin() }
+        hosting.registerForDraggedTypes(NotchHostingView<NotchPanelView>.dragTypes)
         if let contentView {
             contentView.addSubview(hosting)
             NSLayoutConstraint.activate([
@@ -270,6 +338,10 @@ final class NotchPanel: NSPanel {
         state = .collapsed
         allowsKey = false
         hosting?.wantsKeyboard = false
+        dragPollWork?.cancel()
+        dragPollWork = nil
+        outsidePressPending = false
+        appState.unpinDrag()
         removeOutsideClickMonitor()
         if isKeyWindow { resignKey() }
         // Exit transform already played in SwiftUI; snap the window
@@ -369,11 +441,107 @@ final class NotchPanel: NSPanel {
         removeOutsideClickMonitor()
         guard appState.settings.collapseOnOutsideClick else { return }
         outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(
-            matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in
-            guard let self, self.isExpanded else { return }
-            if !self.frame.contains(NSEvent.mouseLocation) {
+            matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
+            guard let self, self.isExpanded,
+                  !self.frame.contains(NSEvent.mouseLocation) else { return }
+            if event.type == .leftMouseDown {
+                // Might be a drag into the Shelf, not a click:
+                // pin open and decide on release (finishDragPin).
+                self.outsidePressPending = true
+                self.appState.pinForDrag()
+            } else {
                 self.appState.collapsePanel()
             }
+        }
+    }
+
+    // MARK: - Drag pinning (Shelf)
+
+    /// A file/image drag entered the panel. From collapsed or
+    /// hover this opens the Shelf; the release that ends the
+    /// drag then counts as an outside press if it lands outside
+    /// (dropped elsewhere → collapse; dropped on the Shelf →
+    /// stay open). Already expanded: just pin, so dragging out
+    /// of the Shelf and back in never collapses mid-drag.
+    private func dragEnteredPanel() {
+        if state != .expanded {
+            outsidePressPending = true
+            appState.open(tab: .shelf)
+        }
+        appState.pinForDrag()
+    }
+
+    /// Drop outside the expanded Shelf tab (collapsed notch,
+    /// hover peek, another tab): add the files and show the
+    /// Shelf. On the expanded Shelf, return false so SwiftUI's
+    /// onDrop handles it exactly as before.
+    private func handlePanelDrop(_ sender: NSDraggingInfo) -> Bool {
+        if state == .expanded, appState.tab == .shelf { return false }
+        let pasteboard = sender.draggingPasteboard
+        var handled = false
+        let urls = (pasteboard.readObjects(forClasses: [NSURL.self],
+                                           options: nil) as? [URL])?
+            .filter(\.isFileURL) ?? []
+        if !urls.isEmpty {
+            appState.shelf.add(fileURLs: urls)
+            handled = true
+        } else if let png = Self.pngData(from: pasteboard) {
+            appState.shelf.add(imageData: png, suggestedName: "Image.png")
+            handled = true
+        }
+        if handled { appState.open(tab: .shelf) }
+        return handled
+    }
+
+    private static func pngData(from pasteboard: NSPasteboard) -> Data? {
+        if let png = pasteboard.data(forType: .png) { return png }
+        guard let tiff = pasteboard.data(forType: .tiff),
+              let rep = NSBitmapImageRep(data: tiff) else { return nil }
+        return rep.representation(using: .png, properties: [:])
+    }
+
+    /// While pinned, poll the mouse buttons: a drag session
+    /// consumes the mouse-up, so monitors alone can't be
+    /// trusted to see the release (drop on the panel, drop in
+    /// another app, Esc-cancelled drag). Polling runs only
+    /// while pinned and stops the moment the button is up.
+    func beginDragPinPolling() {
+        dragPollWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.appState.dragPinned else { return }
+            if NSEvent.pressedMouseButtons & 1 == 0 {
+                self.finishDragPin()
+            } else {
+                self.beginDragPinPolling()
+            }
+        }
+        dragPollWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05,
+                                      execute: work)
+    }
+
+    /// Mouse released (or drag ended on the panel): unpin, and
+    /// apply the deferred outside-click collapse only if the
+    /// press started outside and the release also landed
+    /// outside. A drop on the panel, or a drag out of the
+    /// Shelf into another app, leaves the panel open.
+    private func finishDragPin() {
+        // draggingEnded can fire while the button is still down
+        // (drag left the panel and continues elsewhere): that
+        // must not unpin or collapse mid-drag. Keep polling
+        // until the release actually happens.
+        if NSEvent.pressedMouseButtons & 1 != 0 {
+            beginDragPinPolling()
+            return
+        }
+        dragPollWork?.cancel()
+        dragPollWork = nil
+        let wasOutsidePress = outsidePressPending
+        outsidePressPending = false
+        appState.unpinDrag()
+        if wasOutsidePress, isExpanded,
+           !frame.contains(NSEvent.mouseLocation) {
+            appState.collapsePanel()
         }
     }
 

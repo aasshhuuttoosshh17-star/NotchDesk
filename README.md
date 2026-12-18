@@ -21,12 +21,14 @@ uploaded anywhere — everything is stored locally on your Mac.
   one-click Terminal and Calculator icons on Home.
 - **Live synced lyrics** — on Home, below the seek bar, the current
   line highlights and scrolls in time with the song (LRCLIB).
-- **Battery** — your MacBook plus every connected device that
+- **Battery** — your MacBook (percentage, time remaining, health,
+  cycles, temperature, adapter) plus every connected device that
   reports a battery (AirPods, headphones, mouse, keyboard), with
   percentages and charging state.
 - **File shelf** — drop screenshots, screen recordings and files
-  in; drag them back out into any app later. Files are copied into
-  NotchDesk's own folder so they survive the originals moving.
+  in (or drag them straight onto the notch); drag them back out
+  into any app later. Files are copied into NotchDesk's own
+  folder so they survive the originals moving.
 - **Saved clips** — a clipboard you feed yourself. Nothing is captured
   automatically: copy something, press "Save current clipboard" (or
   ⌥⇧V), and it's there to reuse later. Pin and rename clips;

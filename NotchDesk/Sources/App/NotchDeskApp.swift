@@ -74,6 +74,25 @@ final class AppState: ObservableObject, @unchecked Sendable {
     @Published var hoverPanelSize = CGSize(width: 500, height: 154)
     private var collapseWork: DispatchWorkItem?
     private(set) var isCollapsing = false
+    /// True while a mouse press/drag that started outside the
+    /// panel (dragging a file in) or on the Shelf (dragging a
+    /// file out) is in progress. The panel must not collapse
+    /// mid-drag; NotchPanel clears this once the mouse button
+    /// is released and only then applies any outside-click
+    /// collapse that the press would have caused.
+    private(set) var dragPinned = false
+
+    func pinForDrag() {
+        // Never pin without the panel: its polling is what
+        // guarantees the unpin when the mouse is released.
+        guard let notchPanel else { return }
+        dragPinned = true
+        notchPanel.beginDragPinPolling()
+    }
+
+    func unpinDrag() {
+        dragPinned = false
+    }
     @Published var tab: PanelTab = .home
     /// Fixed expanded size: height is always DesignTokens.panelHeight
     /// (305) for every tab, so switching tabs never resizes.
@@ -154,7 +173,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
     }
 
     func collapsePanel() {
-        guard panelState != .collapsed, !isCollapsing else { return }
+        guard panelState != .collapsed, !isCollapsing,
+              !dragPinned else { return }
         isCollapsing = true
         notchPanel?.beginCollapse()
         media.setPanelExpanded(false)
