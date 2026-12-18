@@ -605,6 +605,8 @@ private struct StarviiSettingsRow: View {
     @ObservedObject var settings: SettingsStore
     @ObservedObject var starvii: StarviiService
     @State private var keyInput = ""
+    @State private var showKey = false
+    @FocusState private var keyFieldFocused: Bool
     @State private var replacingKey = false
     @State private var maskedKey: String?
     @State private var status: Status?
@@ -637,8 +639,37 @@ private struct StarviiSettingsRow: View {
         }
     }
 
+    /// Keys contain no whitespace: strip it all, so a paste
+    /// with a trailing newline or a line-wrap space still
+    /// saves as the exact key.
     private var trimmedKey: String {
-        keyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        keyInput.filter { !$0.isWhitespace }
+    }
+
+    /// Take keyboard focus properly: activate the app (the
+    /// panel is non-activating, so without this the Edit
+    /// menu's ⌘V never reaches the field) and focus after
+    /// the field is in the hierarchy.
+    private func focusKeyField() {
+        NSApp.activate()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            keyFieldFocused = true
+        }
+    }
+
+    private func pasteKeyFromClipboard() {
+        let pasted = NSPasteboard.general
+            .string(forType: .string)?
+            .filter { !$0.isWhitespace } ?? ""
+        guard !pasted.isEmpty else {
+            status = .error(
+                "Nothing to paste — copy your key first, then press Paste from clipboard.")
+            return
+        }
+        keyInput = pasted
+        status = .info(
+            "Pasted \(pasted.count) characters — press Save to store it.")
+        focusKeyField()
     }
 
     var body: some View {
@@ -657,25 +688,74 @@ private struct StarviiSettingsRow: View {
                     Button("Replace") {
                         status = nil
                         replacingKey = true
+                        focusKeyField()
                     }
                     Button("Remove key", role: .destructive) {
                         removeKey()
                     }
                 }
             } else {
-                HStack(spacing: 10) {
-                    rowIcon("key.fill")
-                    SecureField("Paste your Gemini API key", text: $keyInput)
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 10) {
+                        rowIcon("key.fill")
+                        // Masked by default; the eye reveals it.
+                        // Explicit focus + app activation on tap:
+                        // this field lives in a non-activating
+                        // panel, where a bare SecureField click
+                        // never reliably took keyboard focus and
+                        // ⌘V went nowhere (the Clipboard editor
+                        // works because it focuses itself).
+                        Group {
+                            if showKey {
+                                TextField("Paste your Gemini API key",
+                                          text: $keyInput)
+                            } else {
+                                SecureField("Paste your Gemini API key",
+                                            text: $keyInput)
+                            }
+                        }
                         .textFieldStyle(.roundedBorder)
+                        .autocorrectionDisabled()
+                        .focused($keyFieldFocused)
                         .onSubmit { saveKey() }
-                    Button("Save") { saveKey() }
-                        .disabled(trimmedKey.isEmpty)
-                    if replacingKey {
-                        Button("Cancel") {
-                            keyInput = ""
-                            replacingKey = false
+                        .onTapGesture { focusKeyField() }
+                        .contextMenu {
+                            Button("Paste") { pasteKeyFromClipboard() }
+                        }
+                        Button {
+                            showKey.toggle()
+                            focusKeyField()
+                        } label: {
+                            Image(systemName: showKey
+                                  ? "eye.slash" : "eye")
+                        }
+                        .help(showKey ? "Hide key" : "Show key")
+                        Button("Save") { saveKey() }
+                            .disabled(trimmedKey.isEmpty)
+                        if replacingKey {
+                            Button("Cancel") {
+                                keyInput = ""
+                                showKey = false
+                                replacingKey = false
+                            }
                         }
                     }
+                    HStack(spacing: 10) {
+                        // Bulletproof path: one click reads the
+                        // clipboard (only on this explicit
+                        // click), fills the field, and waits
+                        // for Save — nothing is stored yet.
+                        Button("Paste from clipboard") {
+                            pasteKeyFromClipboard()
+                        }
+                        if !trimmedKey.isEmpty {
+                            Text("•••• \(trimmedKey.count) characters — press Save")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.green)
+                        }
+                        Spacer()
+                    }
+                    .padding(.leading, 30)
                 }
             }
             if let status {
@@ -749,6 +829,7 @@ private struct StarviiSettingsRow: View {
             // A typed-but-unsaved key never lingers in the
             // field after leaving Settings.
             keyInput = ""
+            showKey = false
         }
     }
 
@@ -778,6 +859,7 @@ private struct StarviiSettingsRow: View {
         // validation fails — the error says why, and Replace
         // or Remove are right there.
         keyInput = ""
+        showKey = false
         replacingKey = false
         starvii.refreshKeyState()
         refreshMaskedKey()
