@@ -117,9 +117,14 @@ final class NotchDeskTests: XCTestCase {
         let settings = SettingsStore(defaults: defaults)
         settings.clockFormat = "24"
         XCTAssertTrue(ClockFormat.uses24Hour(settings: settings))
-        XCTAssertNil(ClockFormat.amPm(Date(), settings: settings))
         settings.clockFormat = "12"
         XCTAssertFalse(ClockFormat.uses24Hour(settings: settings))
-        XCTAssertNotNil(ClockFormat.amPm(Date(), settings: settings))
+        // No AM/PM suffix in either format.
+        for format in ["12", "24"] {
+            settings.clockFormat = format
+            let rendered = ClockFormat.time(Date(), settings: settings)
+            XCTAssertFalse(rendered.contains("AM"))
+            XCTAssertFalse(rendered.contains("PM"))
+        }
     }
 }

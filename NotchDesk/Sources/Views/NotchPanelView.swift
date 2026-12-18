@@ -106,31 +106,28 @@ struct TimeSideView: View {
     private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: compact ? 3 : 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(ClockFormat.time(now, settings: appState.settings, compact: true))
-                    .font(.system(size: compact ? 42 : 48, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .foregroundStyle(.white)
-                if let ampm = ClockFormat.amPm(now, settings: appState.settings) {
-                    Text(ampm)
-                        .font(.system(size: compact ? 14 : 16, weight: .semibold, design: .rounded))
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .foregroundStyle(DesignTokens.secondaryText)
-                }
-            }
+        // No AM/PM: the freed width goes to a larger, heavier time,
+        // centred in its zone so the block balances the artwork
+        // opposite it instead of hugging the left edge with dead
+        // space on the right. Date centred under the time.
+        VStack(alignment: .center, spacing: compact ? 5 : 6) {
+            Text(ClockFormat.time(now, settings: appState.settings, compact: true))
+                .font(.system(size: compact ? 50 : 56, weight: .heavy, design: .rounded))
+                .monospacedDigit()
+                .tracking(compact ? -0.5 : -1)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .foregroundStyle(.white)
             if appState.settings.showDate {
                 Text(compact ? ClockFormat.shortDate(now) : ClockFormat.date(now))
-                    .font(.system(size: compact ? 12 : 13, weight: .medium))
+                    .font(.system(size: compact ? 12.5 : 13.5, weight: .semibold))
+                    .tracking(0.2)
                     .foregroundStyle(DesignTokens.secondaryText)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
             }
         }
-        .frame(width: compact ? 138 : 168, alignment: .leading)
+        .frame(width: compact ? 150 : 176, alignment: .center)
         .onReceive(timer) { tick in
             // Display has no seconds: re-render only when the minute flips.
             if Calendar.current.component(.minute, from: tick)
@@ -523,12 +520,6 @@ enum ClockFormat {
         f.dateFormat = "HH:mm"
         return f
     }()
-    private static let amPmFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = "a"
-        return f
-    }()
     private static let shortDateFormatter: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "EEE d MMM"
@@ -555,11 +546,6 @@ enum ClockFormat {
         uses24Hour(settings: settings)
             ? time24.string(from: date)
             : time12.string(from: date)
-    }
-
-    static func amPm(_ date: Date, settings: SettingsStore) -> String? {
-        guard !uses24Hour(settings: settings) else { return nil }
-        return amPmFormatter.string(from: date)
     }
 
     static func shortDate(_ date: Date) -> String {
