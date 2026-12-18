@@ -55,8 +55,12 @@ enum DesignTokens {
     static let primaryText = Color.white
     static let secondaryText = Color.white.opacity(0.65)
     static let tertiaryText = Color.white.opacity(0.48)
-    static let cardFill = Color.white.opacity(0.07)
-    static let cardBorder = Color.white.opacity(0.12)
+    // Solid (not translucent) card colours: alpha-blending a dozen
+    // cards over the glass backdrop on every scroll frame was a
+    // major scroll-lag cost. These match the old translucent
+    // look over the near-black panel to the eye.
+    static let cardFill = Color(red: 0.105, green: 0.105, blue: 0.115)
+    static let cardBorder = Color(red: 0.23, green: 0.23, blue: 0.25)
     static let spotifyGreen = Color(red: 0.12, green: 0.84, blue: 0.38)
 
     nonisolated(unsafe) static var userReduceMotion = false

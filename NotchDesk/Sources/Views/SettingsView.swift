@@ -22,7 +22,10 @@ struct SettingsPanelView: View {
 
     var body: some View {
         PanelScroll(height: appState.panelState == .expanded ? nil : 640) {
-            VStack(alignment: .leading, spacing: 14) {
+            // Lazy: ~11 sections of switches/pickers; only the
+            // visible ones are built, so scrolling stays smooth
+            // inside the fixed-height panel.
+            LazyVStack(alignment: .leading, spacing: 14) {
                 general
                 panel
                 clockWeather
@@ -267,7 +270,7 @@ struct SettingsPanelView: View {
 
     private var divider: some View {
         Rectangle()
-            .fill(Color.white.opacity(0.06))
+            .fill(Color(red: 0.17, green: 0.17, blue: 0.18))
             .frame(height: 1)
     }
 

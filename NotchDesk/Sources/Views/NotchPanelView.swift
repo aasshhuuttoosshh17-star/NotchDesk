@@ -490,6 +490,7 @@ struct PanelScroll<Content: View>: View {
             content
         }
         .scrollIndicators(.hidden)
+        .scrollBounceBehavior(.basedOnSize)
         .frame(maxWidth: .infinity,
                minHeight: height,
                maxHeight: height ?? .infinity)

@@ -93,7 +93,25 @@ final class AppState: ObservableObject, @unchecked Sendable {
     func unpinDrag() {
         dragPinned = false
     }
-    @Published var tab: PanelTab = .home
+    @Published var tab: PanelTab = .home {
+        didSet { if oldValue != tab { tabChanged() } }
+    }
+
+    /// Services follow the visible tab: metrics sample only on
+    /// Stats, lyrics only on Home, and the Spotify AppleScript
+    /// poll runs at full rate only while music is on screen.
+    /// Previously all three ran on every tab, hitching scrolling
+    /// in Stats/Settings even with a 5s stats interval.
+    private func tabChanged() {
+        guard panelState == .expanded else { return }
+        media.setPanelExpanded(true, musicVisible: tab == .home)
+        if tab == .stats {
+            metrics.start(refreshSeconds: settings.statsRefreshSeconds)
+        } else {
+            metrics.stop()
+        }
+        lyrics.setActive(tab == .home && settings.showLyrics)
+    }
     /// Set by the save-text hotkey / menu item: the Clipboard tab
     /// consumes it (on appear, or immediately if already showing)
     /// and opens its "Save new text" input focused.
@@ -151,7 +169,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         panelState = .hover
         notchPanel?.showHover()
         revealContent()
-        media.setPanelExpanded(true)
+        media.setPanelExpanded(true, musicVisible: true)
         if settings.showWeather { weather.refreshIfStale() }
     }
 
@@ -164,15 +182,20 @@ final class AppState: ObservableObject, @unchecked Sendable {
         // Publish the final size BEFORE the view swaps to expanded,
         // so content is laid out once at its final size and never
         // reflows/clips during the reveal.
-        expandedPanelSize = CGSize(width: expandedWidth, height: DesignTokens.panelHeight)
+        let finalSize = CGSize(width: expandedWidth, height: DesignTokens.panelHeight)
+        if expandedPanelSize != finalSize { expandedPanelSize = finalSize }
         let alreadyShown = panelState == .expanded && contentShown
         if !alreadyShown { contentShown = false }
         panelState = .expanded
         notchPanel?.expand()
         if !alreadyShown { revealContent() }
-        media.setPanelExpanded(true)
-        metrics.start(refreshSeconds: settings.statsRefreshSeconds)
-        lyrics.setActive(settings.showLyrics)
+        media.setPanelExpanded(true, musicVisible: tab == .home)
+        if tab == .stats {
+            metrics.start(refreshSeconds: settings.statsRefreshSeconds)
+        } else {
+            metrics.stop()
+        }
+        lyrics.setActive(tab == .home && settings.showLyrics)
         if settings.showWeather { weather.refreshIfStale() }
     }
 
@@ -207,10 +230,12 @@ final class AppState: ObservableObject, @unchecked Sendable {
         collapseWork?.cancel()
         isCollapsing = false
         if panelVisible { notchPanel?.expand() }
-        media.setPanelExpanded(true)
+        media.setPanelExpanded(true, musicVisible: panelState == .hover || tab == .home)
         if panelVisible {
-            metrics.start(refreshSeconds: settings.statsRefreshSeconds)
-            lyrics.setActive(settings.showLyrics)
+            if tab == .stats {
+                metrics.start(refreshSeconds: settings.statsRefreshSeconds)
+            }
+            lyrics.setActive(tab == .home && settings.showLyrics)
         }
         withAnimation(DesignTokens.panelAnimation) {
             contentShown = true
@@ -240,7 +265,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         clips.maxItems = settings.clipMaxItems
         menuBar?.setVisible(settings.showInMenuBar)
         media.setPollSeconds(settings.spotifyPollSeconds)
-        if panelVisible {
+        if panelVisible, tab == .stats {
             metrics.start(refreshSeconds: settings.statsRefreshSeconds)
         }
         notchPanel?.reposition()

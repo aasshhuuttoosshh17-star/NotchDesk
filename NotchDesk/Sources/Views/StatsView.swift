@@ -2,18 +2,24 @@ import SwiftUI
 
 /// Advanced, detailed system stats.
 struct StatsView: View {
-    @ObservedObject var appState: AppState
+    // Only metrics observed: observing AppState re-rendered the
+    // whole stats list on any app-state publish. showPerCore is
+    // read fresh each time the tab is created.
     @ObservedObject var metrics: SystemMetricsService
+    var showPerCore: Bool
 
     init(appState: AppState) {
-        self.appState = appState
         self.metrics = appState.metrics
+        self.showPerCore = appState.settings.showPerCore
     }
 
     var body: some View {
         let m = metrics.metrics
         PanelScroll {
-            VStack(alignment: .leading, spacing: 12) {
+            // Lazy: cards below the fold are not built/laid out
+            // until scrolled to (fixed panel height means no
+            // content measurement depends on them).
+            LazyVStack(alignment: .leading, spacing: 12) {
                 cpuCard(m)
                 memoryCard(m)
                 HStack(alignment: .top, spacing: 12) {
@@ -40,7 +46,7 @@ struct StatsView: View {
                 detail("Idle", StatsFormat.percent(m.cpuIdlePercent))
                 detail("Cores", "\(m.coreCount)")
             }
-            if appState.settings.showPerCore, !m.perCorePercent.isEmpty {
+            if showPerCore, !m.perCorePercent.isEmpty {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 64), spacing: 8)],
                           alignment: .leading, spacing: 8) {
                     ForEach(Array(m.perCorePercent.enumerated()), id: \.offset) { index, value in
@@ -202,7 +208,7 @@ struct StatsView: View {
     private func bar(_ percent: Double?, height: CGFloat = 7) -> some View {
         // Scale transform instead of GeometryReader: no layout pass
         // per bar (there are ~15) on every metrics publish/scroll frame.
-        Capsule().fill(Color.white.opacity(0.10))
+        Capsule().fill(Color(red: 0.20, green: 0.20, blue: 0.21))
             .overlay(alignment: .leading) {
                 Capsule()
                     .fill(barColor(percent))

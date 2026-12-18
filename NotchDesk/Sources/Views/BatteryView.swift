@@ -61,7 +61,7 @@ struct BatteryView: View {
                     .frame(width: 56, height: 56)
                     .background(RoundedRectangle(cornerRadius: 15,
                                                  style: .continuous)
-                        .fill(Color.white.opacity(0.08)))
+                        .fill(Color(red: 0.17, green: 0.17, blue: 0.18)))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(device.name)
                         .font(.system(size: 18, weight: .semibold))
@@ -115,7 +115,7 @@ struct BatteryView: View {
                         .frame(width: 42, height: 42)
                         .background(RoundedRectangle(cornerRadius: 9,
                                                      style: .continuous)
-                            .fill(Color.white.opacity(0.06)))
+                            .fill(Color(red: 0.15, green: 0.15, blue: 0.16)))
                     Text("No connected devices — Bluetooth headphones and accessories will show up here.")
                         .font(.system(size: 12))
                         .foregroundStyle(DesignTokens.secondaryText)
@@ -162,7 +162,7 @@ struct BatteryView: View {
                 .frame(width: 42, height: 42)
                 .background(RoundedRectangle(cornerRadius: 11,
                                              style: .continuous)
-                    .fill(Color.white.opacity(0.08)))
+                    .fill(Color(red: 0.17, green: 0.17, blue: 0.18)))
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
                     Text(device.name)
@@ -198,7 +198,7 @@ struct BatteryView: View {
             : (percent <= 15 ? .red : (percent <= 35 ? .orange
                                        : DesignTokens.spotifyGreen))
         return Capsule()
-            .fill(Color.white.opacity(0.14))
+            .fill(Color(red: 0.22, green: 0.22, blue: 0.23))
             .frame(height: height)
             .overlay(alignment: .leading) {
                 Capsule()

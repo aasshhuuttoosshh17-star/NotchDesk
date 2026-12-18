@@ -275,8 +275,13 @@ final class NotchPanel: NSPanel {
     func reposition() {
         guard let screen = targetScreen() else { orderOut(nil); return }
         let size = size(for: state, on: screen)
-        if isExpanded { appState.expandedPanelSize = size }
-        setFrame(frame(for: size, on: screen), display: true)
+        if isExpanded, appState.expandedPanelSize != size {
+            appState.expandedPanelSize = size
+        }
+        let target = frame(for: size, on: screen)
+        // applySettings() calls this on any settings change;
+        // resetting an unchanged frame forces a full relayout.
+        if target != frame { setFrame(target, display: true) }
     }
 
     // MARK: - Expand / collapse
@@ -301,7 +306,7 @@ final class NotchPanel: NSPanel {
         // frame relayouts SwiftUI + recomputes the glass blur on
         // every frame — the hover lag.
         let size = hoverSize(on: screen)
-        appState.hoverPanelSize = size
+        if appState.hoverPanelSize != size { appState.hoverPanelSize = size }
         animatingUntil = Date().addingTimeInterval(0.3)
         setFrame(frame(for: size, on: screen), display: false)
         orderFrontRegardless()
@@ -316,7 +321,7 @@ final class NotchPanel: NSPanel {
         hosting?.wantsKeyboard = true
         let size = DesignTokens.panelSize(width: appState.settings.panelWidth,
                                           visibleFrame: screen.visibleFrame)
-        appState.expandedPanelSize = size
+        if appState.expandedPanelSize != size { appState.expandedPanelSize = size }
         animatingUntil = Date().addingTimeInterval(0.3)
         setFrame(frame(for: size, on: screen), display: false)
         makeKeyAndOrderFront(nil)

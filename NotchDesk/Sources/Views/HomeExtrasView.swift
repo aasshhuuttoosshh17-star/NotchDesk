@@ -89,11 +89,20 @@ struct FavouriteAppsView: View {
                 ? URL(fileURLWithPath: app.fallbackPath) : nil)
     }
 
+    // Icons resolved once: urlForApplication + icon(forFile:)
+    // on every body render was repeated LaunchServices work.
+    nonisolated(unsafe) private static var iconCache: [String: NSImage] = [:]
+
     private func icon(for app: Favourite) -> NSImage {
+        if let cached = Self.iconCache[app.bundleID] { return cached }
+        let image: NSImage
         if let url = appURL(for: app) {
-            return NSWorkspace.shared.icon(forFile: url.path)
+            image = NSWorkspace.shared.icon(forFile: url.path)
+        } else {
+            image = NSWorkspace.shared.icon(for: .application)
         }
-        return NSWorkspace.shared.icon(for: .application)
+        Self.iconCache[app.bundleID] = image
+        return image
     }
 
     private func open(_ app: Favourite) {
@@ -142,7 +151,10 @@ struct LyricsView: View {
         .frame(maxWidth: .infinity)
         .frame(height: 70)
         .onReceive(timer) { tick in
-            guard media.track?.isPlaying == true else { return }
+            // Tick only drives synced-line highlighting; plain /
+            // not-found states must not re-render 4x per second.
+            guard media.track?.isPlaying == true,
+                  case .synced = lyrics.state else { return }
             now = tick
         }
         .onChange(of: position) { _, newPosition in
@@ -174,7 +186,7 @@ struct LyricsView: View {
     private func syncedView(_ lines: [LyricsService.Line]) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
-                VStack(spacing: 7) {
+                LazyVStack(spacing: 7) {
                     // Breathing room so first/last lines can centre.
                     Color.clear.frame(height: 44)
                     ForEach(lines) { line in
@@ -207,7 +219,7 @@ struct LyricsView: View {
 
     private func plainView(_ lines: [LyricsService.Line]) -> some View {
         ScrollView {
-            VStack(spacing: 6) {
+            LazyVStack(spacing: 6) {
                 ForEach(lines) { line in
                     Text(line.text.isEmpty ? " " : line.text)
                         .font(.system(size: 14, weight: .medium))

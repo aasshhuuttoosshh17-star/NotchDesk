@@ -53,6 +53,12 @@ final class MediaService: ObservableObject, @unchecked Sendable {
     private var pollTimer: Timer?
     private var pollSeconds = 1
     private var panelExpanded = false
+    /// True only while music is actually on screen (hover peek
+    /// or Home tab). On other tabs the AppleScript poll — which
+    /// runs synchronously on the main thread — slows right down
+    /// so it cannot hitch Stats/Settings scrolling every second;
+    /// the distributed notification still catches track changes.
+    private var musicVisible = false
     private var querying = false
     private var artworkKey: String?
     private var artworkFetchingKey: String?
@@ -144,14 +150,15 @@ final class MediaService: ObservableObject, @unchecked Sendable {
         refresh()
     }
 
-    func setPanelExpanded(_ expanded: Bool) {
+    func setPanelExpanded(_ expanded: Bool, musicVisible: Bool = true) {
         panelExpanded = expanded
+        self.musicVisible = expanded && musicVisible
         restartTimer()
         // Deferred: refresh() runs AppleScript synchronously on the
         // main thread; doing it at hover/expand start hitched the
         // reveal animation. Cached track shows instantly, this
         // corrects it a beat later.
-        if expanded { scheduleRefresh(delay: 0.3) }
+        if expanded && self.musicVisible { scheduleRefresh(delay: 0.3) }
     }
 
     func setPollSeconds(_ seconds: Int) {
@@ -164,8 +171,12 @@ final class MediaService: ObservableObject, @unchecked Sendable {
         // Expanded: user's interval. Collapsed: slow safety net only
         // while playing; notifications cover track changes.
         let interval: TimeInterval
-        if panelExpanded {
+        if panelExpanded && musicVisible {
             interval = TimeInterval(pollSeconds)
+        } else if panelExpanded {
+            // Panel open but music not on screen (Stats, Settings…):
+            // slow safety net only.
+            interval = TimeInterval(max(5, pollSeconds))
         } else if track?.isPlaying == true {
             // Invisible: the distributed notification covers track
             // changes instantly; this is only a slow safety net so
@@ -174,9 +185,12 @@ final class MediaService: ObservableObject, @unchecked Sendable {
         } else {
             interval = 10
         }
-        pollTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             self?.refresh()
         }
+        timer.tolerance = min(0.25, interval * 0.1)
+        RunLoop.main.add(timer, forMode: .common)
+        pollTimer = timer
     }
 
     private func scheduleRefresh(delay: TimeInterval) {
@@ -213,8 +227,16 @@ final class MediaService: ObservableObject, @unchecked Sendable {
 
     func refresh() {
         guard !querying else { return }
-        spotifyInstalled = Self.detectInstalled()
-        spotifyRunning = spotifyIsRunning
+        // Gated assignments: @Published fires on every assignment,
+        // even an unchanged one, re-rendering every observer.
+        // Install detection (LaunchServices + disk checks) is
+        // skipped once Spotify is known installed.
+        let runningNow = spotifyIsRunning
+        if spotifyRunning != runningNow { spotifyRunning = runningNow }
+        if !spotifyInstalled {
+            let installedNow = Self.detectInstalled()
+            if spotifyInstalled != installedNow { spotifyInstalled = installedNow }
+        }
         // Detection never gates the query. The script itself reports
         // "notrunning", and any answer proves Spotify is installed.
         // (Gating on detection is what produced a permanent false
@@ -246,23 +268,27 @@ final class MediaService: ObservableObject, @unchecked Sendable {
         guard let result else { return }
         guard let value = result.stringValue else { return }
         if value == "notrunning" {
-            spotifyRunning = false
-            spotifyInstalled = Self.detectInstalled()
-            track = nil
-            artwork = nil
+            if spotifyRunning { spotifyRunning = false }
+            if !spotifyInstalled {
+                let installedNow = Self.detectInstalled()
+                if spotifyInstalled != installedNow { spotifyInstalled = installedNow }
+            }
+            if track != nil { track = nil }
+            if artwork != nil { artwork = nil }
             artworkKey = nil
-            status = spotifyInstalled ? .notRunning : .notInstalled
+            let newStatus: Status = spotifyInstalled ? .notRunning : .notInstalled
+            if status != newStatus { status = newStatus }
             return
         }
         // Spotify answered with playback state: it is installed.
-        spotifyInstalled = true
-        spotifyRunning = true
-        permission = .granted
+        if !spotifyInstalled { spotifyInstalled = true }
+        if !spotifyRunning { spotifyRunning = true }
+        if permission != .granted { permission = .granted }
         if value == "stopped" {
-            track = nil
-            artwork = nil
+            if track != nil { track = nil }
+            if artwork != nil { artwork = nil }
             artworkKey = nil
-            status = .notRunning
+            if status != .notRunning { status = .notRunning }
             restartTimer()
             return
         }

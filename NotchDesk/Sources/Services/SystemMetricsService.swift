@@ -63,15 +63,27 @@ final class SystemMetricsService: ObservableObject, @unchecked Sendable {
     private var cachedPrimary: (name: String?, ip: String?) = (nil, nil)
     private let queue = DispatchQueue(label: "notchdesk.metrics", qos: .utility)
 
+    private var runningInterval: Int?
+
     func start(refreshSeconds: Int = 1) {
+        let interval = max(1, refreshSeconds)
+        // Already sampling at this rate (e.g. an unrelated
+        // settings change): restarting would force an immediate
+        // extra sample + publish for nothing.
+        guard runningInterval != interval else { return }
         stop()
+        runningInterval = interval
         refresh()
-        timer = Timer.scheduledTimer(
-            withTimeInterval: TimeInterval(max(1, refreshSeconds)),
-            repeats: true) { [weak self] _ in self?.refresh() }
+        let timer = Timer(timeInterval: TimeInterval(interval),
+                          repeats: true) { [weak self] _ in self?.refresh() }
+        // Leeway lets the system coalesce wakeups instead of
+        // interrupting scrolling for an exact-second sample.
+        timer.tolerance = Double(interval) * 0.2
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
     }
 
-    func stop() { timer?.invalidate(); timer = nil }
+    func stop() { timer?.invalidate(); timer = nil; runningInterval = nil }
 
     func refresh() {
         // Sample off the main thread; only the publish hops back.
