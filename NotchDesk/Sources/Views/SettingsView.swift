@@ -236,7 +236,7 @@ struct SettingsPanelView: View {
         // must come up above it, and clicks in the picker must
         // not collapse the panel underneath it.
         panel.level = NSWindow.Level(
-            rawValue: NSWindow.Level.popUpMenu.rawValue + 1)
+            rawValue: Int(CGWindowLevelForKey(.screenSaverWindow)) + 1)
         NSApp.activate(ignoringOtherApps: true)
         appState.modalPinned = true
         defer { appState.modalPinned = false }

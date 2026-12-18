@@ -921,7 +921,7 @@ struct StarviiView: View {
         panel.treatsFilePackagesAsDirectories = false
         panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser
         panel.level = NSWindow.Level(
-            rawValue: NSWindow.Level.popUpMenu.rawValue + 1)
+            rawValue: Int(CGWindowLevelForKey(.screenSaverWindow)) + 1)
         NSApp.activate(ignoringOtherApps: true)
         appState.modalPinned = true
         defer {

@@ -206,6 +206,7 @@ final class NotchPanel: NSPanel {
         // flood the main thread for no benefit.
         acceptsMouseMovedEvents = false
         becomesKeyOnlyIfNeeded = true
+        animationBehavior = .none
         applyLayering()
 
         let hosting = NotchHostingView(rootView: NotchPanelView(appState: appState))
@@ -418,9 +419,10 @@ final class NotchPanel: NSPanel {
     /// panel ordered in correctly yet stayed covered —
     /// hovering the notch over full-screen CodeTantra showed
     /// nothing. With the toggle on, the panel therefore sits
-    /// at .popUpMenu, the level notch/overlay apps use to
-    /// stay over full-screen content; the file pickers are
-    /// raised to popUpMenu + 1 to stay above it, and SwiftUI
+    /// at the true screen-saver level (CG 1000 — note
+    /// NSWindow.Level.screenSaver is only 101, the same as
+    /// .popUpMenu, which Chrome full screen still covered);
+    /// the file pickers are raised one above it, and SwiftUI
     /// alerts are sheets attached to this window, so nothing
     /// of ours is buried. System alerts from other apps can
     /// sit below the panel while it is expanded — the panel
@@ -437,11 +439,16 @@ final class NotchPanel: NSPanel {
         if collectionBehavior != behaviour {
             collectionBehavior = behaviour
         }
-        // isFloatingPanel = true resets level to .floating;
-        // pin it false and set the level after, every time.
-        if isFloatingPanel { isFloatingPanel = false }
+        // Shipping notch panels keep isFloatingPanel = true
+        // (auxiliary-panel treatment) and set level AFTER it,
+        // because setting it resets level to .floating. We
+        // previously pinned it false, which may have cost the
+        // panel its full-screen auxiliary placement entirely.
+        if !isFloatingPanel { isFloatingPanel = true }
         let targetLevel: NSWindow.Level = overFullScreen
-            ? .popUpMenu : .statusBar
+            ? NSWindow.Level(rawValue: Int(
+                CGWindowLevelForKey(.screenSaverWindow)))
+            : .statusBar
         if level != targetLevel { level = targetLevel }
         if overFullScreen, isVisible {
             orderFrontRegardless()
@@ -483,6 +490,9 @@ final class NotchPanel: NSPanel {
         // applySettings() calls this on any settings change;
         // resetting an unchanged frame forces a full relayout.
         if target != frame { setFrame(target, display: true) }
+        // An open peek/panel must survive entering full screen:
+        // if the Space switch ordered it out, bring it back.
+        if state != .collapsed { orderFrontRegardless() }
         refreshZones()
         // Screen/settings changed under a stationary cursor: no
         // entered/exited event will fire, so re-derive hover from
@@ -609,6 +619,7 @@ final class NotchPanel: NSPanel {
     ///   can never flicker).
     /// - expanded: hover has no jurisdiction.
     func evaluateHover() {
+        if triggerZone == .zero { refreshZones() }
         let mouse = NSEvent.mouseLocation
         switch state {
         case .expanded:
