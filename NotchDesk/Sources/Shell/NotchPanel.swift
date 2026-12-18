@@ -7,9 +7,20 @@ struct NotchGeometry: Equatable {
     var menuBarHeight: CGFloat
     var hasNotch: Bool
 
+    /// Last real notch seen per screen frame. In full screen
+    /// macOS reports safeAreaInsets.top == 0 and nil auxiliary
+    /// areas (the menu bar is gone), which used to make the
+    /// geometry "no notch": trigger and peek then fell back to
+    /// a generic top strip instead of the hardware notch the
+    /// user is actually hovering. The notch does not move when
+    /// an app goes full screen, so reuse the cached rect.
+    /// Main-thread only (all panel geometry work is).
+    private nonisolated(unsafe) static var cachedNotch: [String: NSRect] = [:]
+
     static func forScreen(_ screen: NSScreen) -> NotchGeometry {
         let safeTop = screen.safeAreaInsets.top
         let menuBand = max(0, screen.frame.maxY - screen.visibleFrame.maxY)
+        let key = "\(screen.frame)"
         if safeTop > 0,
            let left = screen.auxiliaryTopLeftArea,
            let right = screen.auxiliaryTopRightArea {
@@ -17,7 +28,13 @@ struct NotchGeometry: Equatable {
                               y: screen.frame.maxY - safeTop,
                               width: max(0, right.minX - left.maxX),
                               height: safeTop)
+            cachedNotch[key] = rect
             return NotchGeometry(notchRect: rect, menuBarHeight: menuBand, hasNotch: true)
+        }
+        if let cached = cachedNotch[key] {
+            return NotchGeometry(notchRect: cached,
+                                 menuBarHeight: cached.height,
+                                 hasNotch: true)
         }
         return NotchGeometry(notchRect: .zero, menuBarHeight: menuBand, hasNotch: false)
     }
@@ -180,6 +197,7 @@ final class NotchPanel: NSPanel {
         hasShadow = false
         appearance = NSAppearance(named: .darkAqua)
         hidesOnDeactivate = false
+        canHide = false
         isReleasedWhenClosed = false
         isMovable = false
         isMovableByWindowBackground = false
@@ -391,33 +409,42 @@ final class NotchPanel: NSPanel {
         }
     }
 
-    /// Window layering for "always above": the sanctioned
-    /// recipe is collection behaviour, not a higher level.
-    /// .canJoinAllSpaces + .fullScreenAuxiliary puts the panel
-    /// on every Space, including a full-screen app's, while
-    /// level .statusBar keeps it above the menu bar and the
-    /// full-screen content but below the file pickers
-    /// (statusBar + 1) and system alerts. Raising the level
-    /// further (pop-up menu and beyond) would bury those.
-    /// Off: the panel stays on the Space it was shown on and
-    /// full-screen apps cover it, like a normal window.
+    /// Window layering for "always above". Collection
+    /// behaviour (.canJoinAllSpaces + .fullScreenAuxiliary)
+    /// puts the panel on every Space, including a full-screen
+    /// app's — but that alone was not enough in practice:
+    /// browser HTML5 full screen (Chrome) puts its content
+    /// window above the status-bar level, so a .statusBar
+    /// panel ordered in correctly yet stayed covered —
+    /// hovering the notch over full-screen CodeTantra showed
+    /// nothing. With the toggle on, the panel therefore sits
+    /// at .popUpMenu, the level notch/overlay apps use to
+    /// stay over full-screen content; the file pickers are
+    /// raised to popUpMenu + 1 to stay above it, and SwiftUI
+    /// alerts are sheets attached to this window, so nothing
+    /// of ours is buried. System alerts from other apps can
+    /// sit below the panel while it is expanded — the panel
+    /// is small and collapses on outside click, so it never
+    /// blocks one for long. Off: .statusBar on its own Space,
+    /// full-screen apps cover it like a normal window.
     /// Normal window layering only — the panel is an ordinary
     /// visible window in screenshots and screen sharing.
     func applyLayering() {
-        let behaviour: NSWindow.CollectionBehavior =
-            appState.settings.showOverFullScreen
+        let overFullScreen = appState.settings.showOverFullScreen
+        let behaviour: NSWindow.CollectionBehavior = overFullScreen
             ? [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
             : [.stationary, .ignoresCycle]
         if collectionBehavior != behaviour {
             collectionBehavior = behaviour
-            // Toggling on while visible: come to the front of
-            // this Space now, not on the next switch.
-            if appState.settings.showOverFullScreen, isVisible {
-                orderFrontRegardless()
-            }
         }
-        if level != .statusBar {
-            level = .statusBar // above menu bar (24); never isFloatingPanel
+        // isFloatingPanel = true resets level to .floating;
+        // pin it false and set the level after, every time.
+        if isFloatingPanel { isFloatingPanel = false }
+        let targetLevel: NSWindow.Level = overFullScreen
+            ? .popUpMenu : .statusBar
+        if level != targetLevel { level = targetLevel }
+        if overFullScreen, isVisible {
+            orderFrontRegardless()
         }
     }
 
@@ -489,6 +516,7 @@ final class NotchPanel: NSPanel {
         let size = hoverSize(on: screen)
         if appState.hoverPanelSize != size { appState.hoverPanelSize = size }
         setFrame(frame(for: size, on: screen), display: false)
+        applyLayering()
         orderFrontRegardless()
         refreshZones()
         startHoverWatchdog()
@@ -509,6 +537,8 @@ final class NotchPanel: NSPanel {
         intentWork = nil
         stopHoverWatchdog()
         setFrame(frame(for: size, on: screen), display: false)
+        applyLayering()
+        orderFrontRegardless()
         makeKeyAndOrderFront(nil)
         installOutsideClickMonitor()
         refreshZones()
@@ -598,6 +628,10 @@ final class NotchPanel: NSPanel {
                       self.appState.settings.hoverExpand,
                       self.triggerZone.contains(NSEvent.mouseLocation)
                 else { return }
+                // HTML5 full screen may fire no Space/activate
+                // notification, so re-assert layering + ordering
+                // at the moment of opening, not only on switches.
+                self.applyLayering()
                 self.appState.showHover()
             }
             intentWork = work

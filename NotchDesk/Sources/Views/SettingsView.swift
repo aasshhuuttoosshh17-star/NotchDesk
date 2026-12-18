@@ -232,11 +232,11 @@ struct SettingsPanelView: View {
         panel.canChooseDirectories = false
         panel.treatsFilePackagesAsDirectories = false
         panel.directoryURL = URL(fileURLWithPath: "/Applications")
-        // The notch panel sits at status-bar level; the picker
+        // The notch panel can sit at pop-up-menu level; the picker
         // must come up above it, and clicks in the picker must
         // not collapse the panel underneath it.
         panel.level = NSWindow.Level(
-            rawValue: NSWindow.Level.statusBar.rawValue + 1)
+            rawValue: NSWindow.Level.popUpMenu.rawValue + 1)
         NSApp.activate(ignoringOtherApps: true)
         appState.modalPinned = true
         defer { appState.modalPinned = false }
