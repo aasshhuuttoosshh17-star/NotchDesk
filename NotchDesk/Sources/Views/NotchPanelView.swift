@@ -126,6 +126,15 @@ struct TimeSideView: View {
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
             }
+            // Home only (hover stays clean): weather under the date,
+            // then favourite app logos. Nothing else.
+            if !compact {
+                if appState.settings.showWeather {
+                    WeatherLineView(weather: appState.weather)
+                }
+                FavouriteAppsView()
+                    .padding(.top, 4)
+            }
         }
         .frame(width: compact ? 150 : 176, alignment: .center)
         .onReceive(timer) { tick in
@@ -362,6 +371,8 @@ struct ExpandedView: View {
                 switch appState.tab {
                 case .home: HomeView(appState: appState)
                 case .clips: ClipsView(appState: appState)
+                case .battery: BatteryView(appState: appState)
+                case .shelf: ShelfView(appState: appState)
                 case .stats: StatsView(appState: appState)
                 case .settings: SettingsPanelView(appState: appState)
                 }
@@ -387,16 +398,18 @@ struct ExpandedView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 3) {
             ForEach(PanelTab.allCases, id: \.self) { tab in
                 Button {
                     appState.tab = tab
                 } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: tab.icon).font(.system(size: 11, weight: .semibold))
-                        Text(tab.rawValue).font(.system(size: 12, weight: .semibold))
+                    HStack(spacing: 4) {
+                        Image(systemName: tab.icon).font(.system(size: 10.5, weight: .semibold))
+                        Text(tab.rawValue).font(.system(size: 11.5, weight: .semibold))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
-                    .padding(.horizontal, 11)
+                    .padding(.horizontal, 8)
                     .padding(.vertical, 6)
                     .background(Capsule().fill(appState.tab == tab
                                                ? Color.white.opacity(0.16)
@@ -419,27 +432,40 @@ struct ExpandedView: View {
             .buttonStyle(.plain)
             .help("Close")
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 10)
         .padding(.vertical, 10)
     }
 }
 
 // MARK: - Home: time (left) + Spotify (right), nothing else
 
-/// Exactly the same two things as the hover peek, larger. No stats
-/// cards, nothing below, no empty space — the panel height fits this
-/// content exactly (stats live in the Stats tab).
+/// Time + Spotify, larger than hover, with weather and favourite
+/// apps under the date and live synced lyrics in the full-width
+/// space below the seek slider (Home only — hover never shows
+/// lyrics). Panel height fits this content exactly.
 struct HomeView: View {
     @ObservedObject var appState: AppState
 
     var body: some View {
-        HStack(alignment: .center, spacing: 16) {
-            TimeSideView(appState: appState, compact: false)
-            Divider().frame(height: 150).overlay(DesignTokens.cardBorder)
-            SpotifyNowPlayingView(appState: appState, compact: false)
+        VStack(spacing: 10) {
+            HStack(alignment: .center, spacing: 16) {
+                TimeSideView(appState: appState, compact: false)
+                Divider().frame(height: 170).overlay(DesignTokens.cardBorder)
+                SpotifyNowPlayingView(appState: appState, compact: false)
+            }
+            if appState.settings.showLyrics {
+                Divider().overlay(DesignTokens.cardBorder)
+                LyricsView(appState: appState)
+            }
         }
         .padding(.horizontal, 18)
-        .padding(.vertical, 16)
+        .padding(.vertical, 12)
+        .onAppear {
+            appState.lyrics.setActive(appState.settings.showLyrics)
+            if appState.settings.showWeather {
+                appState.weather.refreshIfStale()
+            }
+        }
     }
 }
 

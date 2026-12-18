@@ -33,6 +33,8 @@
 	<!-- No NSRemindersUsageDescription / NSScreenCaptureUsageDescription:
 	     Reminders sync and screenshots/OCR are not built in v1 (#238),
 	     so the app must not carry usage strings promising them. -->
+	<key>NSLocationUsageDescription</key>
+	<string>NotchDesk uses your approximate location only to show current weather on Home. It is sent to Open-Meteo for the forecast and never stored or tracked.</string>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>NotchDesk controls Spotify (play, pause, skip, volume) only when you use the music controls. It does not control other apps.</string>
 	<!-- Updates (spec F26, Sparkle): SUFeedURL is a PLACEHOLDER.

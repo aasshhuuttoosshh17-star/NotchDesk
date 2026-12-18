@@ -47,7 +47,7 @@ struct SettingsPanelView: View {
             Button("Delete everything", role: .destructive) { appState.deleteAllData() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Saved clips and settings on this Mac will be deleted. This cannot be undone.")
+            Text("Saved clips, shelf files and settings on this Mac will be deleted. This cannot be undone.")
         }
     }
 
@@ -78,12 +78,15 @@ struct SettingsPanelView: View {
             picker("Time format", selection: $settings.clockFormat,
                    options: [("auto", "Automatic (locale)"), ("12", "12-hour"), ("24", "24-hour")])
             toggle("Show date", $settings.showDate)
+            toggle("Show weather on Home", $settings.showWeather)
+            note("Weather uses your approximate location (Open-Meteo). If location is denied, it falls back to IP-based location. Nothing is stored except the last reading.")
         }
     }
 
     private var spotify: some View {
         section("Spotify") {
             toggle("Show album artwork", $settings.showArtwork)
+            toggle("Show live lyrics on Home", $settings.showLyrics)
             picker("Refresh interval", selection: $settings.spotifyPollSeconds,
                    options: [(1, "Every second"), (2, "Every 2 seconds"), (5, "Every 5 seconds")])
             SpotifyPermissionRow(media: appState.media)
@@ -148,7 +151,7 @@ struct SettingsPanelView: View {
 
     private var privacy: some View {
         section("Privacy & data") {
-            note("Everything is stored only on this Mac. No account, no analytics, nothing uploaded. Album artwork is fetched from Spotify's image CDN.")
+            note("Everything is stored only on this Mac. No account, no analytics, nothing uploaded. Album artwork comes from Spotify's image CDN; weather from Open-Meteo; lyrics from LRCLIB — each request contains only what's needed (approximate location, or song title/artist).")
             HStack {
                 Button("Reset settings") { settings.resetToDefaults(); appState.applySettings() }
                 Spacer()

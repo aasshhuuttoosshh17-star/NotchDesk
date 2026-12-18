@@ -28,6 +28,8 @@ final class SettingsStore: ObservableObject, @unchecked Sendable {
         showSeconds = bool("nd.showSeconds", false)
         showDate = bool("nd.showDate", true)
         showArtwork = bool("nd.showArtwork", true)
+        showWeather = bool("nd.showWeather", true)
+        showLyrics = bool("nd.showLyrics", true)
         showSpotifyInPill = bool("nd.showSpotifyInPill", true)
         spotifyPollSeconds = int("nd.spotifyPollSeconds", 1)
         clipClickAction = defaults.string(forKey: "nd.clipClickAction") ?? "copy"
@@ -63,6 +65,10 @@ final class SettingsStore: ObservableObject, @unchecked Sendable {
     @Published var clockFormat: String { didSet { save() } }
     @Published var showSeconds: Bool { didSet { save() } }
     @Published var showDate: Bool { didSet { save() } }
+
+    // Home extras
+    @Published var showWeather: Bool { didSet { save() } }
+    @Published var showLyrics: Bool { didSet { save() } }
 
     // Spotify
     @Published var showArtwork: Bool { didSet { save() } }
@@ -103,6 +109,8 @@ final class SettingsStore: ObservableObject, @unchecked Sendable {
         d.set(showSeconds, forKey: "nd.showSeconds")
         d.set(showDate, forKey: "nd.showDate")
         d.set(showArtwork, forKey: "nd.showArtwork")
+        d.set(showWeather, forKey: "nd.showWeather")
+        d.set(showLyrics, forKey: "nd.showLyrics")
         d.set(showSpotifyInPill, forKey: "nd.showSpotifyInPill")
         d.set(spotifyPollSeconds, forKey: "nd.spotifyPollSeconds")
         d.set(clipClickAction, forKey: "nd.clipClickAction")
@@ -131,6 +139,8 @@ final class SettingsStore: ObservableObject, @unchecked Sendable {
         showSeconds = fresh.showSeconds
         showDate = fresh.showDate
         showArtwork = fresh.showArtwork
+        showWeather = fresh.showWeather
+        showLyrics = fresh.showLyrics
         showSpotifyInPill = fresh.showSpotifyInPill
         spotifyPollSeconds = fresh.spotifyPollSeconds
         clipClickAction = fresh.clipClickAction

@@ -30,12 +30,16 @@ enum PanelState: Equatable {
 enum PanelTab: String, CaseIterable {
     case home = "Home"
     case clips = "Clips"
+    case battery = "Battery"
+    case shelf = "Shelf"
     case stats = "Stats"
     case settings = "Settings"
     var icon: String {
         switch self {
         case .home: return "house.fill"
         case .clips: return "doc.on.clipboard.fill"
+        case .battery: return "battery.100percent"
+        case .shelf: return "tray.full.fill"
         case .stats: return "gauge.with.dots.needle.67percent"
         case .settings: return "gearshape.fill"
         }
@@ -49,6 +53,10 @@ final class AppState: ObservableObject, @unchecked Sendable {
     let media = MediaService()
     let clips = SavedClipsService()
     let metrics = SystemMetricsService()
+    let battery = BatteryService()
+    let weather = WeatherService()
+    let shelf = FileShelfService()
+    let lyrics = LyricsService()
     let updates: UpdateService
 
     weak var notchPanel: NotchPanel?
@@ -69,14 +77,15 @@ final class AppState: ObservableObject, @unchecked Sendable {
     @Published var tab: PanelTab = .home {
         didSet { if panelState == .expanded, tab != oldValue { onTabChange?() } }
     }
-    @Published var expandedPanelSize = CGSize(width: 560, height: 230)
+    @Published var expandedPanelSize = CGSize(width: 560, height: 400)
     /// Measured content height per tab, so the expanded panel fits
     /// its content exactly (short when empty, capped when full).
     /// Seeded with each tab's expected height so the FIRST expand
     /// animates straight to the right size instead of overshooting
     /// to the 462 cap and then shrinking (the visible glitch/lag).
     private(set) var tabHeights: [PanelTab: CGFloat] = [
-        .home: 230, .clips: 340,
+        // Home: time/music row + full-width lyrics below the seek bar.
+        .home: 400, .clips: 340, .battery: 340, .shelf: 340,
         .stats: DesignTokens.panelMaxHeight,
         .settings: DesignTokens.panelMaxHeight,
     ]
@@ -123,6 +132,9 @@ final class AppState: ObservableObject, @unchecked Sendable {
             .debounce(for: .seconds(0.3), scheduler: RunLoop.main)
             .sink { [weak self] _ in self?.applySettings() }
             .store(in: &cancellables)
+        media.$track
+            .sink { [weak self] track in self?.lyrics.trackChanged(track) }
+            .store(in: &cancellables)
     }
 
     // MARK: - Panel
@@ -167,6 +179,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
         if !alreadyShown { revealContent() }
         media.setPanelExpanded(true)
         metrics.start(refreshSeconds: settings.statsRefreshSeconds)
+        lyrics.setActive(settings.showLyrics)
+        if settings.showWeather { weather.refreshIfStale() }
     }
 
     func collapsePanel() {
@@ -175,6 +189,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         notchPanel?.beginCollapse()
         media.setPanelExpanded(false)
         metrics.stop()
+        lyrics.setActive(false)
         withAnimation(.easeOut(duration: 0.16)) {
             contentShown = false
         }
@@ -201,6 +216,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         media.setPanelExpanded(true)
         if panelVisible {
             metrics.start(refreshSeconds: settings.statsRefreshSeconds)
+            lyrics.setActive(settings.showLyrics)
         }
         withAnimation(DesignTokens.panelAnimation) {
             contentShown = true
@@ -258,6 +274,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
 
     func deleteAllData() {
         clips.deleteAll()
+        shelf.clearAll()
         settings.resetToDefaults()
         applySettings()
         hotkeyManager?.registerDefaults()

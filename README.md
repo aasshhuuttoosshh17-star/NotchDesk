@@ -4,7 +4,7 @@ Invisible until you need it: move your mouse to your MacBook's camera
 notch and a small dark panel appears underneath it showing just two
 things — the time on the left, Spotify on the right — with a
 down-arrow below; click the arrow (or press ⌥Space) for the full
-panel (Home, Clips, Stats, Settings). On a Mac without a notch, hover
+panel (Home, Clips, Battery, Shelf, Stats, Settings). On a Mac without a notch, hover
 the top centre of the screen.
 
 Free and open source, MIT licensed. No account, no sign-in, nothing
@@ -16,7 +16,17 @@ uploaded anywhere — everything is stored locally on your Mac.
   previous and a seek bar.
   Controlled locally with Apple Events; no Spotify account or Premium
   needed. macOS will ask once for permission to control Spotify.
-- **A big clock** — large, glanceable time and date, 12/24-hour.
+- **A big clock** — large, glanceable time and date, 12/24-hour,
+  with current weather underneath and one-click Terminal and
+  Calculator icons.
+- **Live synced lyrics** — on Home, below the seek bar, the current
+  line highlights and scrolls in time with the song (LRCLIB).
+- **Battery** — your MacBook plus every connected device that
+  reports a battery (AirPods, headphones, mouse, keyboard), with
+  percentages and charging state.
+- **File shelf** — drop screenshots, screen recordings and files
+  in; drag them back out into any app later. Files are copied into
+  NotchDesk's own folder so they survive the originals moving.
 - **Saved clips** — a clipboard you feed yourself. Nothing is captured
   automatically: copy something, press "Save current clipboard" (or
   ⌥⇧V), and it's there to reuse later. Pin and rename clips;
@@ -64,15 +74,18 @@ cd NotchDeskCore && swift test
 
 ## Privacy
 
-Everything lives on your Mac: settings in UserDefaults, saved clips in
-`~/Library/Application Support/NotchDesk/`. No analytics, no tracking,
-no server. NotchDesk does not watch your clipboard — a clip is saved
-only when you press Save. The only network traffic is the update check
-and fetching album artwork from Spotify's image CDN.
+Everything lives on your Mac: settings in UserDefaults, saved clips
+and shelf files in `~/Library/Application Support/NotchDesk/`. No
+analytics, no tracking, no server. NotchDesk does not watch your
+clipboard — a clip is saved only when you press Save. Network traffic
+is only: the update check, album artwork from Spotify's image CDN,
+weather from Open-Meteo (approximate location, cached 30 minutes),
+and lyrics from LRCLIB (song title/artist/duration).
 
 Permissions are asked for only when a feature needs them: Automation
-(to control Spotify) and, if you choose paste-on-click for clips,
-Accessibility. Settings can delete all local data.
+(to control Spotify), Location (for weather; declining falls back to
+approximate IP-based location), and, if you choose paste-on-click for
+clips, Accessibility. Settings can delete all local data.
 
 ## Contributing
 
