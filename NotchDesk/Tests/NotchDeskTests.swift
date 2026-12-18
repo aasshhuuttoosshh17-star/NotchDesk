@@ -88,8 +88,8 @@ final class NotchDeskTests: XCTestCase {
         defaults.set(0, forKey: "nd.spotifyPollSeconds")
         defaults.set(-5, forKey: "nd.statsRefreshSeconds")
         defaults.set(999_999, forKey: "nd.clipMaxItems")
-        // Reserved (⌘Space), duplicate of the toggle default,
-        // and shift-only: all invalid stored bindings.
+        // Reserved (⌘Space), the old ⌥Space default on the
+        // wrong action, and shift-only bindings.
         defaults.set("command:space", forKey: "nd.toggleShortcut")
         defaults.set("option:space", forKey: "nd.saveClipShortcut")
         defaults.set("shift:p", forKey: "nd.playPauseShortcut")
@@ -110,6 +110,25 @@ final class NotchDeskTests: XCTestCase {
         settings.resetToDefaults()
         XCTAssertNil(settings.updateLastCheckAt)
         XCTAssertNil(defaults.object(forKey: "nd.updateLastCheckAt"))
+    }
+
+    func testLegacyOptionSpaceToggleMigratesOnce() {
+        let suite = "nd.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        // An existing install on the old ⌥Space default, which
+        // clashed with AI-assistant/launcher apps.
+        defaults.set(HotkeyConflict.legacyNotchShortcuts[0].encoded,
+                     forKey: "nd.toggleShortcut")
+        let settings = SettingsStore(defaults: defaults)
+        XCTAssertEqual(settings.toggleShortcut,
+                       HotkeyConflict.defaultNotchShortcut)
+        // Deliberately recording ⌥Space again afterwards is
+        // respected — the migration runs exactly once.
+        settings.toggleShortcut = HotkeyConflict.legacyNotchShortcuts[0]
+        let reloaded = SettingsStore(defaults: defaults)
+        XCTAssertEqual(reloaded.toggleShortcut,
+                       HotkeyConflict.legacyNotchShortcuts[0])
     }
 
     // MARK: Stats formatting

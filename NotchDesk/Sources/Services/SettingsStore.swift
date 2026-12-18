@@ -95,6 +95,25 @@ final class SettingsStore: ObservableObject, @unchecked Sendable {
         starviiPrivacyAcknowledged = bool("nd.starviiPrivacyAcknowledged", false)
         updateCheckAutomatically = bool("nd.updateCheckAutomatically", true)
         updateLastCheckAt = defaults.object(forKey: "nd.updateLastCheckAt") as? Date
+        // One-time shortcut migration: the old default, ⌥Space,
+        // is also claimed by AI-assistant/launcher apps (Gemini,
+        // ChatGPT, Raycast), so one press opened NotchDesk and
+        // the other app together. Move a stored legacy toggle
+        // binding to the new ⌃⌥⌘Space default exactly once; the
+        // flag means a user who deliberately records a legacy
+        // combination again afterwards keeps it.
+        if !defaults.bool(forKey: "nd.toggleShortcutMovedToHyperSpace") {
+            defaults.set(true,
+                         forKey: "nd.toggleShortcutMovedToHyperSpace")
+            let storedToggle = defaults.string(
+                forKey: "nd.toggleShortcut")
+            if HotkeyConflict.legacyNotchShortcuts
+                .map(\.encoded).contains(storedToggle ?? "") {
+                defaults.set(
+                    HotkeyConflict.defaultNotchShortcut.encoded,
+                    forKey: "nd.toggleShortcut")
+            }
+        }
         // Validate stored bindings at load, in order, against
         // each other: require ⌘/⌥/⌃, a known key, not
         // macOS-reserved, and no duplicate across actions. An

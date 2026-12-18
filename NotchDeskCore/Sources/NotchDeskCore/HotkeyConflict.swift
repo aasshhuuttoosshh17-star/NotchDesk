@@ -196,8 +196,27 @@ public struct HotkeyConflict: Sendable {
         }
     }
 
-    /// The default hotkey for the notch. Chosen to avoid every reserved
-    /// Shortcut above: ⌃Space is taken by input switching, ⌘Space by
-    /// spotlight — so the default is ⌥Space.
-    public static let defaultNotchShortcut = Shortcut(option: true, key: "space")
+    /// The default hotkey for the notch: ⌃⌥⌘Space. It avoids
+    /// every reserved Shortcut above (⌃Space is input switching,
+    /// ⌘Space is Spotlight, ⌘⌥Space is Finder search, ⌘⌃Space
+    /// is the emoji picker) and, just as importantly, ⌥Space —
+    /// that combination is claimed by AI-assistant and launcher
+    /// apps (Gemini, ChatGPT, Raycast), so a plain ⌥Space
+    /// default made NotchDesk and the other app open together
+    /// on one press. A modifier-only shortcut (⌃⌥⌘ with no key)
+    /// was considered and rejected: macOS global hotkeys need a
+    /// real key, and faking one from modifier changes either
+    /// needs Accessibility/Input Monitoring permission or fires
+    /// whenever another ⌃⌥⌘ shortcut is started.
+    public static let defaultNotchShortcut = Shortcut(
+        command: true, option: true, control: true, key: "space")
+
+    /// Earlier defaults. Settings migrates a stored binding
+    /// equal to one of these to the new default exactly once,
+    /// so existing installs stop clashing too; a user who
+    /// records one of them again afterwards keeps it.
+    public static let legacyNotchShortcuts: [Shortcut] = [
+        Shortcut(option: true, key: "space"),
+        Shortcut(option: true, control: true, key: "space"),
+    ]
 }

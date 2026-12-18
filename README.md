@@ -5,7 +5,7 @@
 Invisible until you need it: move your mouse to your MacBook's camera
 notch and a small dark panel appears underneath it, showing the time,
 date and weather on the left and Spotify on the right, with a
-down-arrow below. Click the arrow (or press ⌥Space) for the full
+down-arrow below. Click the arrow (or press ⌃⌥⌘Space) for the full
 panel: Home, Starvii, Clipboard, Battery, Shelf, Stats and Settings.
 On a Mac without a notch, hover the top centre of the screen.
 The panel stays available over full-screen apps and across
