@@ -12,8 +12,9 @@ struct BatteryView: View {
     }
 
     var body: some View {
-        FittingScroll(maxHeight: DesignTokens.expandedContentMaxHeight) {
+        PanelScroll {
             VStack(alignment: .leading, spacing: 10) {
+                Spacer(minLength: 0)
                 if battery.devices.isEmpty {
                     VStack(spacing: 8) {
                         Image(systemName: "battery.100percent")
@@ -36,8 +37,13 @@ struct BatteryView: View {
                         row(device)
                     }
                 }
+                Spacer(minLength: 0)
             }
             .padding(16)
+            // At least the full content height, so a short device
+            // list centres in the fixed panel instead of sticking
+            // to the top; more devices simply scroll.
+            .frame(minHeight: DesignTokens.expandedContentHeight)
         }
         .task {
             // Refresh while the tab is visible; stops when it leaves.

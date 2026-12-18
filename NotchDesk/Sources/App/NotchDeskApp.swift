@@ -74,42 +74,11 @@ final class AppState: ObservableObject, @unchecked Sendable {
     @Published var hoverPanelSize = CGSize(width: 500, height: 154)
     private var collapseWork: DispatchWorkItem?
     private(set) var isCollapsing = false
-    @Published var tab: PanelTab = .home {
-        didSet { if panelState == .expanded, tab != oldValue { onTabChange?() } }
-    }
-    @Published var expandedPanelSize = CGSize(width: 560, height: 305)
-    /// Measured content height per tab, so the expanded panel fits
-    /// its content exactly (short when empty, capped when full).
-    /// Seeded with each tab's expected height so the FIRST expand
-    /// animates straight to the right size instead of overshooting
-    /// to the 462 cap and then shrinking (the visible glitch/lag).
-    private(set) var tabHeights: [PanelTab: CGFloat] = [
-        // Home: time/music row + full-width lyrics below the seek bar.
-        .home: 305, .clips: 340, .battery: 340, .shelf: 340,
-        .stats: DesignTokens.panelMaxHeight,
-        .settings: DesignTokens.panelMaxHeight,
-    ]
-    var onExpandedHeightChange: ((CGFloat) -> Void)?
-    var onTabChange: (() -> Void)?
-
-    func reportExpandedHeight(_ height: CGFloat) {
-        let clamped = min(max(height, 170), DesignTokens.panelMaxHeight)
-        if abs((tabHeights[tab] ?? 0) - clamped) > 1 {
-            tabHeights[tab] = clamped
-        }
-        // Only resize for a real difference; preference reports fire
-        // repeatedly during layout/animation and must not restart the
-        // frame animation over and over.
-        if panelState == .expanded,
-           abs(clamped - expandedPanelSize.height) > 2 {
-            onExpandedHeightChange?(clamped)
-        }
-    }
-
-    var expandedHeight: CGFloat {
-        tabHeights[tab] ?? DesignTokens.panelMaxHeight
-    }
-
+    @Published var tab: PanelTab = .home
+    /// Fixed expanded size: height is always DesignTokens.panelHeight
+    /// (305) for every tab, so switching tabs never resizes.
+    @Published var expandedPanelSize = CGSize(width: 560,
+                                              height: DesignTokens.panelHeight)
     /// Expanded width from Settings, clamped to the range that fits
     /// the Home layout without clipping.
     var expandedWidth: CGFloat {
@@ -172,7 +141,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         // Publish the final size BEFORE the view swaps to expanded,
         // so content is laid out once at its final size and never
         // reflows/clips during the reveal.
-        expandedPanelSize = CGSize(width: expandedWidth, height: expandedHeight)
+        expandedPanelSize = CGSize(width: expandedWidth, height: DesignTokens.panelHeight)
         let alreadyShown = panelState == .expanded && contentShown
         if !alreadyShown { contentShown = false }
         panelState = .expanded

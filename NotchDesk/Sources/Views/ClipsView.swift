@@ -41,9 +41,8 @@ struct ClipsView: View {
             if clips.clips.isEmpty {
                 emptyState
             } else {
-                // Height fits the clips, capped: beyond the cap the
-                // list scrolls and the panel never grows taller.
-                FittingScroll(maxHeight: 252) {
+                // Fills the fixed panel height; long lists scroll.
+                PanelScroll {
                     LazyVStack(spacing: 8) {
                         ForEach(clips.clips) { clip in
                             row(clip)
@@ -53,6 +52,7 @@ struct ClipsView: View {
             }
         }
         .padding(16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .alert("Rename clip", isPresented: Binding(
             get: { renaming != nil },
             set: { if !$0 { renaming = nil } })) {
@@ -75,7 +75,7 @@ struct ClipsView: View {
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(.white)
         }
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.vertical, 18)
     }
 

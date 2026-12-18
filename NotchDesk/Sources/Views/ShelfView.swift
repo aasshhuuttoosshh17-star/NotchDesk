@@ -19,7 +19,7 @@ struct ShelfView: View {
             if shelf.items.isEmpty {
                 emptyState
             } else {
-                FittingScroll(maxHeight: 252) {
+                PanelScroll {
                     LazyVStack(spacing: 8) {
                         ForEach(shelf.items) { item in
                             row(item)
@@ -44,7 +44,7 @@ struct ShelfView: View {
             }
         }
         .padding(16)
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(dropTargeted
@@ -70,7 +70,7 @@ struct ShelfView: View {
                 .multilineTextAlignment(.center)
                 .foregroundStyle(DesignTokens.secondaryText)
         }
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.vertical, 20)
     }
 

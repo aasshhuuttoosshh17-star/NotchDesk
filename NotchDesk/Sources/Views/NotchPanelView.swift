@@ -378,21 +378,15 @@ struct ExpandedView: View {
                 case .settings: SettingsPanelView(appState: appState)
                 }
             }
-            .frame(maxWidth: .infinity)
+            // Every tab gets exactly the same content height:
+            // shorter tabs flex/centre inside it, longer tabs
+            // scroll inside it. No per-tab resizing, ever.
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        // Fixed at the final panel width from the first frame, so
+        // Fixed at the final panel size from the first frame, so
         // content never reflows or clips during the reveal.
-        .frame(width: appState.expandedPanelSize.width - 2) // minus .padding(1) below
-        // Measure the CONTENT height here, before the fixed-height
-        // frame below — measuring after it would just report the
-        // panel height back and content-fit would never correct.
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-            appState.reportExpandedHeight(height + 2)
-        }
-        // Fixed final height, top-anchored: tab-switch height
-        // animation reveals/clips this instead of relayouting it.
-        .frame(height: appState.expandedPanelSize.height - 2,
-               alignment: .top)
+        .frame(width: appState.expandedPanelSize.width - 2, // minus .padding(1) below
+               height: appState.expandedPanelSize.height - 2)
         .panelBackground(appearance: appState.settings.appearance,
                          cornerRadius: DesignTokens.panelCornerRadius)
         .padding(1)
@@ -444,52 +438,61 @@ struct ExpandedView: View {
 /// the date (weather lives in the hover peek) and live synced
 /// lyrics in the full-width space below the seek slider
 /// (Home only — hover never shows
-/// lyrics). Panel height fits this content exactly.
+/// lyrics). This tab defines the fixed expanded height (305).
 struct HomeView: View {
     @ObservedObject var appState: AppState
 
     var body: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 8) {
             HStack(alignment: .center, spacing: 16) {
                 TimeSideView(appState: appState, compact: false)
                 Divider().frame(height: 150).overlay(DesignTokens.cardBorder)
                 SpotifyNowPlayingView(appState: appState, compact: false)
             }
+            Divider().overlay(DesignTokens.cardBorder)
+            // The lyrics space is always present at the same size,
+            // so Home is the same height with lyrics off or with
+            // nothing playing — the state is shown honestly inside it.
             if appState.settings.showLyrics {
-                Divider().overlay(DesignTokens.cardBorder)
                 LyricsView(appState: appState)
+            } else {
+                Text("Lyrics off")
+                    .font(.system(size: 13))
+                    .foregroundStyle(DesignTokens.tertiaryText)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 70)
             }
         }
         .padding(.horizontal, 18)
-        .padding(.vertical, 12)
+        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
             appState.lyrics.setActive(appState.settings.showLyrics)
         }
     }
 }
 
-// MARK: - Content-fit helpers
+// MARK: - Panel scroll
 
-/// Scroll view whose height fits its content, up to a cap; beyond the
-/// cap the content scrolls internally and the panel never grows taller.
-/// Measurement uses onGeometryChange (fires only when the size
-/// actually changes) instead of a GeometryReader + preference inside
-/// the scroll content, which re-ran layout/preference propagation
-/// while scrolling and made Stats/Settings scroll laggy.
-struct FittingScroll<Content: View>: View {
-    var maxHeight: CGFloat
+/// Scroll area inside the fixed-height expanded panel: it fills
+/// whatever height the tab is given and longer content scrolls
+/// inside it. No measurement machinery — the panel height never
+/// changes, so there is nothing to fit. (The old content-fit
+/// measurement inside scroll content also made Stats/Settings
+/// scrolling laggy.) `height` is only for the standalone
+/// Settings window, which is not part of the panel.
+struct PanelScroll<Content: View>: View {
+    var height: CGFloat? = nil
     @ViewBuilder var content: Content
-    @State private var measured: CGFloat = 0
 
     var body: some View {
         ScrollView {
             content
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                    if abs(height - measured) > 0.5 { measured = height }
-                }
         }
         .scrollIndicators(.hidden)
-        .frame(height: measured > 0 ? min(measured, maxHeight) : nil)
+        .frame(maxWidth: .infinity,
+               minHeight: height,
+               maxHeight: height ?? .infinity)
     }
 }
 

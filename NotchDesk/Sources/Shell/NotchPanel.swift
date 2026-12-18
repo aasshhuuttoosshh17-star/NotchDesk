@@ -74,12 +74,9 @@ final class NotchPanel: NSPanel {
     private var allowsKey = false
     private nonisolated(unsafe) var outsideClickMonitor: Any?
     private var hoverWork: DispatchWorkItem?
-    /// Frame-animation bookkeeping: height reports that arrive while
-    /// an animation is running are coalesced and applied once after
-    /// it settles, instead of restarting the animation repeatedly
-    /// (which read as lag/glitching during expansion).
+    /// Reveal bookkeeping: hover exits synthesised during the
+    /// reveal transform are deferred until it settles.
     private var animatingUntil = Date.distantPast
-    private var pendingHeightWork: DispatchWorkItem?
     private nonisolated(unsafe) var screenObserver: NSObjectProtocol?
 
     override var canBecomeKey: Bool { allowsKey }
@@ -125,36 +122,6 @@ final class NotchPanel: NSPanel {
             ])
         }
         self.hosting = hosting
-
-        // Content-fit: SwiftUI reports the expanded content height;
-        // resize the window to match (top edge stays under the notch).
-        // Reports during a running frame animation are coalesced and
-        // applied once it settles — never restart mid-animation.
-        appState.onExpandedHeightChange = { [weak self] height in
-            guard let self, self.state == .expanded else { return }
-            let delay = self.animatingUntil.timeIntervalSinceNow
-            if delay > 0 {
-                self.pendingHeightWork?.cancel()
-                let work = DispatchWorkItem { [weak self] in
-                    self?.applyExpandedHeight(height)
-                }
-                self.pendingHeightWork = work
-                DispatchQueue.main.asyncAfter(deadline: .now() + delay + 0.02,
-                                              execute: work)
-            } else {
-                self.applyExpandedHeight(height)
-            }
-        }
-        // Tab switch: animate straight to that tab's remembered (or
-        // seeded) height in the same motion, instead of swapping
-        // content at the old height and correcting afterwards.
-        appState.onTabChange = { [weak self] in
-            guard let self, self.state == .expanded,
-                  let screen = self.targetScreen() else { return }
-            let size = self.size(for: .expanded, on: screen)
-            self.appState.expandedPanelSize = size
-            self.animateFrame(to: self.frame(for: size, on: screen))
-        }
 
         screenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
@@ -233,7 +200,6 @@ final class NotchPanel: NSPanel {
         case .hover: return hoverSize(on: screen)
         case .expanded:
             return DesignTokens.panelSize(width: appState.settings.panelWidth,
-                                          height: appState.expandedHeight,
                                           visibleFrame: screen.visibleFrame)
         }
     }
@@ -281,7 +247,6 @@ final class NotchPanel: NSPanel {
         allowsKey = true
         hosting?.wantsKeyboard = true
         let size = DesignTokens.panelSize(width: appState.settings.panelWidth,
-                                          height: appState.expandedHeight,
                                           visibleFrame: screen.visibleFrame)
         appState.expandedPanelSize = size
         animatingUntil = Date().addingTimeInterval(0.3)
@@ -311,40 +276,6 @@ final class NotchPanel: NSPanel {
         // back to the invisible notch trigger.
         if let screen = targetScreen() {
             setFrame(frame(for: pillSize(on: screen), on: screen), display: false)
-        }
-    }
-
-    private func applyExpandedHeight(_ height: CGFloat) {
-        guard state == .expanded, let screen = targetScreen() else { return }
-        let size = DesignTokens.panelSize(
-            width: appState.settings.panelWidth,
-            height: height, visibleFrame: screen.visibleFrame)
-        guard abs(size.height - frame.height) > 2 else {
-            appState.expandedPanelSize = size
-            return
-        }
-        appState.expandedPanelSize = size
-        animateFrame(to: frame(for: size, on: screen))
-    }
-
-    /// Frame animation is now ONLY for tab-switch / content-fit
-    /// height changes while already expanded (content is fixed at
-    /// final size and top-anchored, so the window just reveals or
-    /// clips it — no relayout). Appear/expand/collapse use the
-    /// SwiftUI transform reveal instead. display:false avoids a
-    /// synchronous redraw on every animation frame.
-    private func animateFrame(to target: NSRect) {
-        if DesignTokens.reduceMotion {
-            animatingUntil = .distantPast
-            setFrame(target, display: false)
-            return
-        }
-        animatingUntil = Date().addingTimeInterval(0.22)
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.2
-            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            context.allowsImplicitAnimation = true
-            animator().setFrame(target, display: false)
         }
     }
 

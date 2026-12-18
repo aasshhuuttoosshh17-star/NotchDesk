@@ -20,10 +20,9 @@ struct SettingsPanelView: View {
     }
 
     var body: some View {
-        // In the panel, height fits content up to the cap and scrolls;
-        // in the standalone Settings window it is uncapped.
-        FittingScroll(maxHeight: appState.panelState == .expanded
-                      ? DesignTokens.expandedContentMaxHeight : 10000) {
+        // In the panel, fills the fixed height and scrolls inside
+        // it; the standalone Settings window gets its own height.
+        PanelScroll(height: appState.panelState == .expanded ? nil : 640) {
             VStack(alignment: .leading, spacing: 18) {
                 general
                 appearance
@@ -37,6 +36,7 @@ struct SettingsPanelView: View {
             }
             .padding(16)
         }
+        .frame(width: appState.panelState == .expanded ? nil : 560)
         .preferredColorScheme(.dark)
         // Solid background only in the standalone Settings window;
         // in the panel the Liquid Glass background is already there

@@ -134,7 +134,7 @@ struct LyricsView: View {
             case .notFound:
                 message("No lyrics for this song")
             case .idle:
-                message(media.track == nil ? "" : "Finding lyrics…")
+                message(media.track == nil ? "Play something on Spotify" : "Finding lyrics…")
             }
         }
         .frame(maxWidth: .infinity)

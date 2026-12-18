@@ -21,10 +21,14 @@ enum DesignTokens {
     static let hoverHeight: CGFloat = 154
     static let hoverMaxWidth: CGFloat = 500
 
-    /// Expanded panel: height fits content exactly, capped here
-    /// (content scrolls internally beyond the cap). Width comes from
+    /// Expanded panel: FIXED height for every tab — Home's height
+    /// (header 49 + time/music row 150 + lyrics 70 + spacing and
+    /// padding 36 = 305), which is both the minimum and the
+    /// maximum. Shorter tabs flex/centre to fill it; longer tabs
+    /// (Stats, Settings, long Clips/Shelf lists) scroll inside it.
+    /// Tab switches never resize the window. Width comes from
     /// Settings but is clamped so an old wide setting cannot balloon it.
-    static let panelMaxHeight: CGFloat = 462
+    static let panelHeight: CGFloat = 305
     /// Home's minimum content width is ~525pt (time zone 168 + divider
     /// and spacing 33 + artwork/buttons 288 + horizontal padding 36),
     /// so the panel must never be narrower than 540 or the time and
@@ -33,15 +37,17 @@ enum DesignTokens {
     static let panelMaxWidth: CGFloat = 600
     /// Header (tabs) height inside the expanded panel.
     static let expandedHeaderHeight: CGFloat = 49
-    /// Tallest a scrolling tab's content area may be.
-    static var expandedContentMaxHeight: CGFloat {
-        panelMaxHeight - expandedHeaderHeight
+    /// Height available to a tab's content under the header:
+    /// 305 - 49 = 256.
+    static var expandedContentHeight: CGFloat {
+        panelHeight - expandedHeaderHeight
     }
 
-    static func panelSize(width: Int, height: CGFloat, visibleFrame: NSRect) -> CGSize {
+    static func panelSize(width: Int, visibleFrame: NSRect) -> CGSize {
         let w = min(max(CGFloat(width), panelMinWidth), panelMaxWidth,
                     max(panelMinWidth, visibleFrame.width - 24))
-        let h = min(height, panelMaxHeight, max(200, visibleFrame.height - 16))
+        // Fixed height; only a screen too short to show it shrinks it.
+        let h = min(panelHeight, max(200, visibleFrame.height - 16))
         return CGSize(width: w, height: h)
     }
 

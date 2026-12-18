@@ -12,7 +12,7 @@ struct StatsView: View {
 
     var body: some View {
         let m = metrics.metrics
-        FittingScroll(maxHeight: DesignTokens.expandedContentMaxHeight) {
+        PanelScroll {
             VStack(alignment: .leading, spacing: 12) {
                 cpuCard(m)
                 memoryCard(m)
