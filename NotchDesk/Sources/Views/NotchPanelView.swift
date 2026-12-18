@@ -422,6 +422,8 @@ struct ExpandedView: View {
     /// chat) and are excluded here, so a drop is never
     /// handled twice.
     @State private var shelfDropTargeted = false
+    /// Tab under the cursor, for hover feedback in the header.
+    @State private var hoveredTab: PanelTab?
     // BEGIN BATCH B (drop-toast timing only)
     @State private var shelfToastIsFailure = false
     @State private var shelfToastClearWork: DispatchWorkItem?
@@ -653,54 +655,72 @@ struct ExpandedView: View {
     // END BATCH B
 
     private var header: some View {
-        // Seven tabs must fit the 540pt minimum panel width:
-        // 538 of content, minus 20 header padding and the 30pt
-        // close button, leaves ~484 for the pills and their
-        // 2pt gaps. At 5.5pt horizontal pill padding the seven
-        // icon+label pills measure roughly 460–475 in total, so
-        // they fit with the spacer nearly closed; the old 7pt
-        // padding added 21pt and pushed the last tab into the
-        // close button. Labels never shrink (fixedSize), so
-        // padding is the only slack available.
-        HStack(spacing: 2) {
+        // Seven categories spread evenly across the full
+        // header width: a flexible spacer after every tab
+        // (including Settings, before the close chevron)
+        // divides the slack into seven equal gaps, so the
+        // spacing is balanced at every panel width instead
+        // of the tabs packing left with one big empty gap
+        // before the chevron. Pills measure ~460 in total
+        // (labels fixedSize, never shrink), leaving gaps of
+        // roughly 4pt at 540 wide, 7pt at 560 and 13pt at
+        // 600 — proper space everywhere, no clipping.
+        HStack(spacing: 0) {
             ForEach(PanelTab.allCases, id: \.self) { tab in
                 Button {
                     appState.tab = tab
                 } label: {
                     HStack(spacing: 4) {
-                        // Starvii carries its own logo; every
-                        // other tab keeps its SF symbol.
-                        if tab == .starvii {
-                            Image("StarviiLogo")
-                                .resizable()
-                                .aspectRatio(contentMode: .fit)
-                                .frame(width: 14, height: 14)
-                        } else {
-                            Image(systemName: tab.icon)
-                                .font(.system(size: 10.5, weight: .semibold))
+                        // Every icon sits in the same 14×14 box
+                        // so labels start on one line and the
+                        // Starvii star matches the SF symbols
+                        // optically instead of floating larger.
+                        Group {
+                            if tab == .starvii {
+                                Image("StarviiLogo")
+                                    .resizable()
+                                    .aspectRatio(contentMode: .fit)
+                            } else {
+                                Image(systemName: tab.icon)
+                                    .font(.system(size: 10.5,
+                                                  weight: .semibold))
+                            }
                         }
-                        Text(tab.rawValue).font(.system(size: 11.5, weight: .semibold))
+                        .frame(width: 14, height: 14)
+                        Text(tab.rawValue)
+                            .font(.system(size: 11.5,
+                                          weight: .semibold))
                             .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
+                            .fixedSize(horizontal: true,
+                                       vertical: false)
                     }
-                    .padding(.horizontal, 5.5)
-                    .padding(.vertical, 6)
-                    .background(Capsule().fill(appState.tab == tab
-                                               ? Color.white.opacity(0.16)
-                                               : Color.clear))
-                    .foregroundStyle(appState.tab == tab ? .white : DesignTokens.secondaryText)
+                    .padding(.horizontal, 6)
+                    .frame(height: 26)
+                    .background(Capsule().fill(
+                        appState.tab == tab
+                            ? Color.white.opacity(0.16)
+                            : hoveredTab == tab
+                                ? Color.white.opacity(0.08)
+                                : Color.clear))
+                    .foregroundStyle(appState.tab == tab
+                                     || hoveredTab == tab
+                                     ? .white
+                                     : DesignTokens.secondaryText)
                     .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
+                .onHover { inside in
+                    hoveredTab = inside ? tab : nil
+                }
+                Spacer(minLength: 2)
             }
-            Spacer(minLength: 4)
             Button {
                 appState.collapsePanel()
             } label: {
                 Image(systemName: "chevron.compact.up")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(DesignTokens.secondaryText)
-                    .frame(width: 30, height: 26)
+                    .frame(width: 28, height: 26)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -708,6 +728,8 @@ struct ExpandedView: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 10)
+        .animation(.easeOut(duration: 0.12), value: hoveredTab)
+        .animation(.easeOut(duration: 0.12), value: appState.tab)
     }
 }
 
