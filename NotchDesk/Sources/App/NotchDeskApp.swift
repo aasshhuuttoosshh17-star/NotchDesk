@@ -116,6 +116,26 @@ final class AppState: ObservableObject, @unchecked Sendable {
     /// consumes it (on appear, or immediately if already showing)
     /// and opens its "Save new text" input focused.
     @Published var clipboardEditorPending = false
+    /// Brief "Saved to Shelf" confirmation shown over the expanded
+    /// panel after a file is dropped on any tab other than Shelf
+    /// (the drop saves without switching tabs, so this is the
+    /// only feedback that it landed). Clears itself.
+    @Published var shelfToast: String?
+    private var shelfToastWork: DispatchWorkItem?
+
+    func showShelfToast(count: Int) {
+        shelfToastWork?.cancel()
+        shelfToast = count == 1
+            ? "Saved to Shelf"
+            : "Saved \(count) files to Shelf"
+        let work = DispatchWorkItem { [weak self] in
+            self?.shelfToast = nil
+            self?.shelfToastWork = nil
+        }
+        shelfToastWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8,
+                                      execute: work)
+    }
     /// Fixed expanded size: height is always DesignTokens.panelHeight
     /// (305) for every tab, so switching tabs never resizes.
     @Published var expandedPanelSize = CGSize(width: 560,

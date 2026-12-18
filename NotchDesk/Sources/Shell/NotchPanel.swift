@@ -31,11 +31,15 @@ final class NotchHostingView<Content: View>: NSHostingView<Content> {
     var onHoverChange: ((Bool) -> Void)?
     /// A file/image drag entered the panel (collapsed notch,
     /// hover peek or expanded): pin the panel open, and open
-    /// the Shelf if it wasn't already expanded.
+    /// the Shelf if it wasn't already expanded. Expanded on any
+    /// tab, the drag just pins — SwiftUI's whole-panel onDrop
+    /// shows the highlight and saves to the Shelf in place.
     var onDragEntered: (() -> Void)?
-    /// Drop landed while not on the expanded Shelf tab: the
-    /// panel adds the files itself and returns true. Returning
-    /// false lets SwiftUI's onDrop (expanded Shelf) handle it.
+    /// Drop landed while not expanded: the panel adds the files
+    /// itself and returns true. Returning false (always, while
+    /// expanded) lets SwiftUI's onDrop handle it — ShelfView's
+    /// on the Shelf tab, ExpandedView's drop-to-Shelf (no tab
+    /// switch, toast confirmation) on every other tab.
     var onDragDrop: ((NSDraggingInfo) -> Bool)?
     var onDragEnded: (() -> Void)?
     private var tracking: NSTrackingArea?
@@ -588,8 +592,10 @@ final class NotchPanel: NSPanel {
     /// hover this opens the Shelf; the release that ends the
     /// drag then counts as an outside press if it lands outside
     /// (dropped elsewhere → collapse; dropped on the Shelf →
-    /// stay open). Already expanded: just pin, so dragging out
-    /// of the Shelf and back in never collapses mid-drag.
+    /// stay open). Already expanded (any tab): just pin, so the
+    /// panel never collapses mid-drag — SwiftUI shows the
+    /// drop-to-Shelf highlight and handles the drop in place,
+    /// and dragging out of the Shelf and back in is safe too.
     private func dragEnteredPanel() {
         if state != .expanded {
             outsidePressPending = true
@@ -598,12 +604,15 @@ final class NotchPanel: NSPanel {
         appState.pinForDrag()
     }
 
-    /// Drop outside the expanded Shelf tab (collapsed notch,
-    /// hover peek, another tab): add the files and show the
-    /// Shelf. On the expanded Shelf, return false so SwiftUI's
-    /// onDrop handles it exactly as before.
+    /// Drop while expanded (any tab): return false so SwiftUI's
+    /// onDrop handles it — ShelfView's on the Shelf tab exactly
+    /// as before, ExpandedView's on every other tab (highlight,
+    /// save to Shelf, stay on the tab, toast). This AppKit path
+    /// is only the collapsed/hover fallback: dragEnteredPanel
+    /// already opens the Shelf for those, so it runs only if a
+    /// drop somehow lands before the expansion does.
     private func handlePanelDrop(_ sender: NSDraggingInfo) -> Bool {
-        if state == .expanded, appState.tab == .shelf { return false }
+        if state == .expanded { return false }
         let pasteboard = sender.draggingPasteboard
         var handled = false
         let urls = (pasteboard.readObjects(forClasses: [NSURL.self],

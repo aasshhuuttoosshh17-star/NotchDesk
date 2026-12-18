@@ -25,9 +25,10 @@ uploaded anywhere — everything is stored locally on your Mac.
   reports a battery (AirPods, headphones, mouse, keyboard), with
   percentages and charging state.
 - **File shelf** — drop screenshots, screen recordings and files
-  in (or drag them straight onto the notch); drag them back out
-  into any app later. Files are copied into NotchDesk's own
-  folder so they survive the originals moving.
+  in (or drag them straight onto the notch, or onto the open
+  panel from any tab — they save to the Shelf without switching
+  tabs); drag them back out into any app later. Files are copied
+  into NotchDesk's own folder so they survive the originals moving.
 - **Clipboard** — saved text you feed yourself. Nothing is captured
   automatically: press "Save new text" (or ⌥⇧V), type or paste
   whatever you want to keep, and it's there to reuse later. Pin

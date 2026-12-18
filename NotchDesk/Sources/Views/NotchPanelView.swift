@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Root view: invisible collapsed trigger, hover peek, or expanded
 /// panel. Dark throughout.
@@ -363,6 +364,11 @@ struct SeekBar: View {
 
 struct ExpandedView: View {
     @ObservedObject var appState: AppState
+    /// A file/image drag is over the expanded panel on a tab
+    /// other than Shelf: show the drop highlight. The Shelf tab
+    /// has its own onDrop + highlight and is excluded here, so
+    /// a drop is never handled twice.
+    @State private var shelfDropTargeted = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -383,6 +389,21 @@ struct ExpandedView: View {
             // scroll inside it. No per-tab resizing, ever.
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        // Drop-to-Shelf from any tab: dragging a file, screenshot
+        // or recording over the open panel (whatever category is
+        // showing) highlights the whole panel; dropping saves to
+        // the Shelf WITHOUT switching tabs, with a brief toast
+        // as confirmation. Dragging away clears the highlight.
+        // Only file/image drags target this — text drags still go
+        // to the Clipboard input, and controls never see the drag.
+        .overlay {
+            if shelfDropTargeted, appState.tab != .shelf {
+                shelfDropHighlight
+            }
+        }
+        .overlay(alignment: .bottom) { shelfToastView }
+        .animation(.easeInOut(duration: 0.15), value: shelfDropTargeted)
+        .animation(.easeInOut(duration: 0.18), value: appState.shelfToast)
         // Fixed at the final panel size from the first frame, so
         // content never reflows or clips during the reveal.
         .frame(width: appState.expandedPanelSize.width - 2, // minus .padding(1) below
@@ -390,6 +411,122 @@ struct ExpandedView: View {
         .panelBackground(appearance: appState.settings.appearance,
                          cornerRadius: DesignTokens.panelCornerRadius)
         .padding(1)
+        .modifier(ShelfDropModifier(enabled: appState.tab != .shelf,
+                                    isTargeted: $shelfDropTargeted,
+                                    perform: handleShelfDrop))
+    }
+
+    private var shelfDropHighlight: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(Color.black.opacity(0.55))
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(DesignTokens.spotifyGreen,
+                              style: StrokeStyle(lineWidth: 2, dash: [7, 5]))
+            VStack(spacing: 8) {
+                Image(systemName: "tray.and.arrow.down.fill")
+                    .font(.system(size: 26))
+                    .foregroundStyle(DesignTokens.spotifyGreen)
+                Text("Drop to save to Shelf")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.white)
+            }
+        }
+        .padding(6)
+        .allowsHitTesting(false)
+        .transition(.opacity)
+    }
+
+    @ViewBuilder
+    private var shelfToastView: some View {
+        if let toast = appState.shelfToast {
+            HStack(spacing: 7) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 14))
+                    .foregroundStyle(DesignTokens.spotifyGreen)
+                Text(toast)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(.white)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(Capsule().fill(DesignTokens.cardFill))
+            .overlay(Capsule().strokeBorder(DesignTokens.cardBorder,
+                                            lineWidth: 1))
+            .padding(.bottom, 14)
+            .allowsHitTesting(false)
+            .transition(.opacity.combined(with: .move(edge: .bottom)))
+        }
+    }
+
+    /// Drop on a non-Shelf tab: load every file/image, save to
+    /// the Shelf, stay on the current tab, confirm with the
+    /// toast. Folders and non-file content are ignored; if
+    /// nothing savable was dropped, no toast lies about it.
+    private func handleShelfDrop(_ providers: [NSItemProvider]) -> Bool {
+        let fileProviders = providers.filter {
+            $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
+        }
+        let imageProviders = providers.filter {
+            !$0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
+                && $0.hasItemConformingToTypeIdentifier(UTType.image.identifier)
+        }
+        guard !fileProviders.isEmpty || !imageProviders.isEmpty else {
+            return false
+        }
+        let shelf = appState.shelf
+        let group = DispatchGroup()
+        // Completions land on arbitrary queues; collection is
+        // main-queue-only, boxed so Swift 6 concurrency is happy.
+        final class Collector: @unchecked Sendable {
+            var urls: [URL] = []
+            var images: [Data] = []
+        }
+        let collected = Collector()
+        for provider in fileProviders {
+            group.enter()
+            provider.loadItem(
+                forTypeIdentifier: UTType.fileURL.identifier,
+                options: nil) { data, _ in
+                var url: URL?
+                if let data = data as? Data {
+                    url = URL(dataRepresentation: data, relativeTo: nil)
+                } else if let direct = data as? URL {
+                    url = direct
+                }
+                DispatchQueue.main.async {
+                    if let url, url.isFileURL { collected.urls.append(url) }
+                    group.leave()
+                }
+            }
+        }
+        for provider in imageProviders {
+            group.enter()
+            provider.loadDataRepresentation(
+                forTypeIdentifier: UTType.png.identifier) { data, _ in
+                DispatchQueue.main.async {
+                    if let data { collected.images.append(data) }
+                    group.leave()
+                }
+            }
+        }
+        group.notify(queue: .main) {
+            // Folders can't be shelved (the service copies files);
+            // filter here so the toast count is honest.
+            let files = collected.urls.filter { url in
+                var isDirectory: ObjCBool = false
+                return FileManager.default.fileExists(
+                    atPath: url.path, isDirectory: &isDirectory)
+                    && !isDirectory.boolValue
+            }
+            if !files.isEmpty { shelf.add(fileURLs: files) }
+            for image in collected.images {
+                shelf.add(imageData: image, suggestedName: "Image.png")
+            }
+            let saved = files.count + collected.images.count
+            if saved > 0 { appState.showShelfToast(count: saved) }
+        }
+        return true
     }
 
     private var header: some View {
@@ -429,6 +566,26 @@ struct ExpandedView: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 10)
+    }
+}
+
+/// Whole-panel file/image drop target, active on every expanded
+/// tab except Shelf (which has its own). Conditional attachment
+/// rather than a perform-time check, so the Shelf tab's drop is
+/// never double-handled or double-highlighted.
+struct ShelfDropModifier: ViewModifier {
+    var enabled: Bool
+    @Binding var isTargeted: Bool
+    var perform: ([NSItemProvider]) -> Bool
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.onDrop(of: [.fileURL, .image],
+                           isTargeted: $isTargeted,
+                           perform: perform)
+        } else {
+            content
+        }
     }
 }
 
