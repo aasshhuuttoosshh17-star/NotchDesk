@@ -1,18 +1,11 @@
 import AppKit
 import SwiftUI
 
-enum ClipTab: String, CaseIterable {
-    case save = "Save current clipboard"
-    case type = "Type or paste a new clip"
-}
-
 /// Saved clips: only what the user deliberately saved. Nothing is
 /// captured automatically.
 struct ClipsView: View {
     @ObservedObject var appState: AppState
     @ObservedObject var clips: SavedClipsService
-    @State private var tab: ClipTab = .save
-    @State private var newText = ""
     @State private var renaming: SavedClipsService.Clip?
     @State private var renameText = ""
     @State private var copiedID: UUID?
@@ -24,63 +17,21 @@ struct ClipsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 0) {
-                ForEach(ClipTab.allCases, id: \.self) { item in
-                    Button {
-                        tab = item
-                    } label: {
-                        Text(item.rawValue)
-                            .font(.system(size: 12, weight: .semibold))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 7)
-                            .background(Capsule().fill(tab == item
-                                                       ? Color.white.opacity(0.18)
-                                                       : Color.clear))
-                            .foregroundStyle(tab == item ? .white : DesignTokens.secondaryText)
-                            .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
+            HStack(spacing: 10) {
+                Spacer()
+                Button {
+                    clips.saveCurrentClipboard()
+                } label: {
+                    Label("Save current clipboard", systemImage: "plus.circle.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(Capsule().fill(DesignTokens.spotifyGreen.opacity(0.9)))
+                        .foregroundStyle(.black)
+                        .contentShape(Capsule())
                 }
-            }
-            .padding(3)
-            .background(Capsule().fill(Color.white.opacity(0.07)))
-            if tab == .save {
-                HStack(spacing: 10) {
-                    Spacer()
-                    Button {
-                        clips.saveCurrentClipboard()
-                    } label: {
-                        Label("Save current clipboard", systemImage: "plus.circle.fill")
-                            .font(.system(size: 13, weight: .semibold))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .background(Capsule().fill(DesignTokens.spotifyGreen.opacity(0.9)))
-                            .foregroundStyle(.black)
-                            .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    Spacer()
-                }
-            } else {
-                HStack(spacing: 8) {
-                    TextField("Type or paste a new clip…", text: $newText)
-                        .textFieldStyle(.roundedBorder)
-                        .onSubmit(addTyped)
-                    Button(action: addTyped) {
-                        Label("Add clip", systemImage: "plus.circle.fill")
-                            .font(.system(size: 13, weight: .semibold))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .background(Capsule().fill(DesignTokens.spotifyGreen.opacity(0.9)))
-                            .foregroundStyle(.black)
-                            .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(newText.trimmingCharacters(in: .whitespaces).isEmpty)
-                    .opacity(newText.trimmingCharacters(in: .whitespaces).isEmpty ? 0.45 : 1)
-                }
+                .buttonStyle(.plain)
+                Spacer()
             }
             if let message = clips.lastMessage {
                 Text(message)
@@ -114,12 +65,6 @@ struct ClipsView: View {
         }
     }
 
-    private func addTyped() {
-        let text = newText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        clips.add(text: text)
-        newText = ""
-    }
 
     private var emptyState: some View {
         VStack(spacing: 8) {
