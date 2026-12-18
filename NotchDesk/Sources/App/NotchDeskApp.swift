@@ -69,14 +69,14 @@ final class AppState: ObservableObject, @unchecked Sendable {
     @Published var tab: PanelTab = .home {
         didSet { if panelState == .expanded, tab != oldValue { onTabChange?() } }
     }
-    @Published var expandedPanelSize = CGSize(width: 560, height: 275)
+    @Published var expandedPanelSize = CGSize(width: 560, height: 230)
     /// Measured content height per tab, so the expanded panel fits
     /// its content exactly (short when empty, capped when full).
     /// Seeded with each tab's expected height so the FIRST expand
     /// animates straight to the right size instead of overshooting
     /// to the 462 cap and then shrinking (the visible glitch/lag).
     private(set) var tabHeights: [PanelTab: CGFloat] = [
-        .home: 275, .clips: 340,
+        .home: 230, .clips: 340,
         .stats: DesignTokens.panelMaxHeight,
         .settings: DesignTokens.panelMaxHeight,
     ]

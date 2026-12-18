@@ -228,9 +228,9 @@ struct SpotifyNowPlayingView: View {
 
     private func trackView(_ track: MediaService.Track) -> some View {
         let position = seeking ?? MediaService.interpolatedPosition(of: track, now: now)
-        return VStack(alignment: .leading, spacing: compact ? 8 : 12) {
+        return VStack(alignment: .leading, spacing: compact ? 8 : 14) {
             HStack(alignment: .center, spacing: compact ? 14 : 16) {
-                artwork(size: compact ? 78 : 96)
+                artwork(size: compact ? 78 : 104)
                 VStack(alignment: .leading, spacing: compact ? 8 : 12) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(track.title)
@@ -275,27 +275,6 @@ struct SpotifyNowPlayingView: View {
             .font(.system(size: 10, design: .rounded))
             .monospacedDigit()
             .foregroundStyle(DesignTokens.tertiaryText)
-            if !compact {
-                HStack(spacing: 8) {
-                    toggleButton("shuffle", active: track.shuffling,
-                                 enabled: track.shuffleEnabled) { media.toggleShuffle() }
-                    toggleButton("repeat", active: track.repeating,
-                                 enabled: track.repeatEnabled) { media.toggleRepeat() }
-                    Image(systemName: "speaker.fill")
-                        .font(.system(size: 11))
-                        .foregroundStyle(DesignTokens.tertiaryText)
-                    Slider(value: Binding(
-                        get: { Double(track.volume) },
-                        set: { media.setVolume(Int($0)) }),
-                           in: 0...100)
-                    .tint(.white.opacity(0.7))
-                    Text("\(track.volume)")
-                        .font(.system(size: 11, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(DesignTokens.tertiaryText)
-                        .frame(width: 26, alignment: .trailing)
-                }
-            }
         }
     }
 
@@ -327,20 +306,6 @@ struct SpotifyNowPlayingView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-    }
-
-    private func toggleButton(_ icon: String, active: Bool, enabled: Bool,
-                              action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(active ? DesignTokens.spotifyGreen : DesignTokens.tertiaryText)
-                .frame(width: 36, height: 36)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(!enabled)
-        .opacity(enabled ? 1 : 0.35)
     }
 }
 
@@ -470,7 +435,7 @@ struct HomeView: View {
     var body: some View {
         HStack(alignment: .center, spacing: 16) {
             TimeSideView(appState: appState, compact: false)
-            Divider().frame(height: 176).overlay(DesignTokens.cardBorder)
+            Divider().frame(height: 150).overlay(DesignTokens.cardBorder)
             SpotifyNowPlayingView(appState: appState, compact: false)
         }
         .padding(.horizontal, 18)

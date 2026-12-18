@@ -13,7 +13,7 @@ uploaded anywhere — everything is stored locally on your Mac.
 ## What's in it
 
 - **Spotify controls** — now playing with artwork, play/pause, next and
-  previous, a seek bar, shuffle, repeat and Spotify's own volume.
+  previous and a seek bar.
   Controlled locally with Apple Events; no Spotify account or Premium
   needed. macOS will ask once for permission to control Spotify.
 - **A big clock** — large, glanceable time and date, 12/24-hour.
