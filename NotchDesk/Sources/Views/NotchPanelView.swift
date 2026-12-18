@@ -134,7 +134,7 @@ struct TimeSideView: View {
                     WeatherLineView(weather: appState.weather)
                 }
             } else if appState.settings.showLauncher {
-                FavouriteAppsView()
+                FavouriteAppsView(settings: appState.settings)
                     .padding(.top, 6)
             }
         }

@@ -1,6 +1,7 @@
 import AppKit
 import NotchDeskCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Detailed settings, organised by feature in tab order. Used both
 /// as the panel's Settings tab (scrolls inside the fixed height)
@@ -113,8 +114,115 @@ struct SettingsPanelView: View {
 
     private var home: some View {
         section("Home", icon: "house.fill") {
-            toggle("square.grid.2x2.fill", "Show Terminal + Calculator below the date",
+            toggle("square.grid.2x2.fill", "Show favourite apps below the date",
                    $settings.showLauncher)
+            divider
+            if settings.launcherApps.isEmpty {
+                Text("No favourite apps yet.")
+                    .foregroundStyle(DesignTokens.secondaryText)
+            } else {
+                ForEach(Array(settings.launcherApps.enumerated()), id: \.element.id) { index, app in
+                    if index > 0 { divider }
+                    HStack(spacing: 10) {
+                        Image(nsImage: app.icon)
+                            .resizable()
+                            .aspectRatio(contentMode: .fit)
+                            .frame(width: 28, height: 28)
+                            .opacity(app.resolvedURL == nil ? 0.35 : 1)
+                        Text(app.name)
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        if app.resolvedURL == nil {
+                            Text("Not found")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.orange)
+                        }
+                        Spacer()
+                        Button {
+                            moveLauncherApp(from: index, by: -1)
+                        } label: {
+                            Image(systemName: "chevron.up")
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(DesignTokens.secondaryText)
+                        .disabled(index == 0)
+                        .help("Move up")
+                        Button {
+                            moveLauncherApp(from: index, by: 1)
+                        } label: {
+                            Image(systemName: "chevron.down")
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(DesignTokens.secondaryText)
+                        .disabled(index == settings.launcherApps.count - 1)
+                        .help("Move down")
+                        Button {
+                            settings.launcherApps.remove(at: index)
+                        } label: {
+                            Image(systemName: "minus.circle.fill")
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.red.opacity(0.85))
+                        .help("Remove \(app.name)")
+                    }
+                }
+            }
+            divider
+            HStack(spacing: 10) {
+                rowIcon("plus.app.fill")
+                Button("Add app…") { addLauncherApps() }
+                    .disabled(settings.launcherApps.count >= LauncherApp.maxCount)
+                Spacer()
+                Text("\(settings.launcherApps.count) of \(LauncherApp.maxCount)")
+                    .foregroundStyle(DesignTokens.secondaryText)
+            }
+            note("Logos only on Home, in this order — click one to open the app. Up to \(LauncherApp.maxCount) favourites fit below the date.")
+        }
+    }
+
+    private func moveLauncherApp(from index: Int, by offset: Int) {
+        let target = index + offset
+        guard settings.launcherApps.indices.contains(index),
+              settings.launcherApps.indices.contains(target) else { return }
+        settings.launcherApps.swapAt(index, target)
+    }
+
+    private func addLauncherApps() {
+        let panel = NSOpenPanel()
+        panel.title = "Choose favourite apps"
+        panel.prompt = "Add"
+        panel.message = "Pick up to \(LauncherApp.maxCount) apps to show below the date on Home."
+        panel.allowedContentTypes = [.application]
+        panel.allowsMultipleSelection = true
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.treatsFilePackagesAsDirectories = false
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        // The notch panel sits at status-bar level; the picker
+        // must come up above it, and clicks in the picker must
+        // not collapse the panel underneath it.
+        panel.level = NSWindow.Level(
+            rawValue: NSWindow.Level.statusBar.rawValue + 1)
+        NSApp.activate(ignoringOtherApps: true)
+        appState.modalPinned = true
+        defer { appState.modalPinned = false }
+        guard panel.runModal() == .OK else { return }
+        for url in panel.urls {
+            guard settings.launcherApps.count < LauncherApp.maxCount else { break }
+            let bundle = Bundle(url: url)
+            let bundleID = bundle?.bundleIdentifier ?? ""
+            let name = (bundle?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+                ?? (bundle?.object(forInfoDictionaryKey: "CFBundleName") as? String)
+                ?? url.deletingPathExtension().lastPathComponent
+            let app = LauncherApp(bundleID: bundleID, path: url.path, name: name)
+            // No duplicates: same bundle ID, or same path for
+            // bundle-less apps.
+            guard !settings.launcherApps.contains(where: { $0.id == app.id })
+            else { continue }
+            settings.launcherApps.append(app)
+        }
+        if !settings.launcherApps.isEmpty {
+            settings.showLauncher = true
         }
     }
 

@@ -18,7 +18,8 @@ uploaded anywhere — everything is stored locally on your Mac.
   needed. macOS will ask once for permission to control Spotify.
 - **A big clock** — large, glanceable time and date, 12/24-hour,
   with current weather underneath it in the hover peek and
-  one-click Terminal and Calculator icons on Home.
+  one-click favourite-app icons on Home (Terminal and Calculator
+  by default; pick your own, up to six, in Settings).
 - **Live synced lyrics** — on Home, below the seek bar, the current
   line highlights and scrolls in time with the song (LRCLIB).
 - **Battery** — your MacBook plus every connected device that

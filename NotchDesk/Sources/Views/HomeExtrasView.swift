@@ -47,34 +47,25 @@ struct WeatherLineView: View {
 
 // MARK: - Favourite apps (Home, below the date — logos only)
 
-/// Terminal + Calculator, real app icons, click to open. Nothing
-/// else: no labels, no category.
+/// The user's favourite apps (Settings → Home; Terminal +
+/// Calculator until customised), real app icons, click to open.
+/// Nothing else: no labels, no category. Apps that no longer
+/// exist are skipped rather than shown as dead icons.
 struct FavouriteAppsView: View {
-    private struct Favourite {
-        var bundleID: String
-        var fallbackPath: String
-        var name: String
-    }
-
-    private static let favourites: [Favourite] = [
-        Favourite(bundleID: "com.apple.Terminal",
-                  fallbackPath: "/System/Applications/Utilities/Terminal.app",
-                  name: "Terminal"),
-        Favourite(bundleID: "com.apple.calculator",
-                  fallbackPath: "/System/Applications/Calculator.app",
-                  name: "Calculator"),
-    ]
+    @ObservedObject var settings: SettingsStore
 
     var body: some View {
-        HStack(spacing: 14) {
-            ForEach(Self.favourites, id: \.bundleID) { app in
+        let apps = settings.launcherApps.filter { $0.resolvedURL != nil }
+        HStack(spacing: spacing(for: apps.count)) {
+            ForEach(apps) { app in
                 Button {
-                    open(app)
+                    app.open()
                 } label: {
-                    Image(nsImage: icon(for: app))
+                    Image(nsImage: app.icon)
                         .resizable()
                         .aspectRatio(contentMode: .fit)
-                        .frame(width: 38, height: 38)
+                        .frame(width: iconSize(for: apps.count),
+                               height: iconSize(for: apps.count))
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -83,30 +74,62 @@ struct FavouriteAppsView: View {
         }
     }
 
-    private func appURL(for app: Favourite) -> URL? {
-        NSWorkspace.shared.urlForApplication(withBundleIdentifier: app.bundleID)
-            ?? (FileManager.default.fileExists(atPath: app.fallbackPath)
-                ? URL(fileURLWithPath: app.fallbackPath) : nil)
+    // The time zone is 176pt wide: icons shrink as the count
+    // grows so six still fit with room to spare
+    // (6 x 22 + 5 x 7 = 167).
+    private func iconSize(for count: Int) -> CGFloat {
+        switch count {
+        case ..<3: return 38
+        case 3: return 34
+        case 4: return 30
+        case 5: return 26
+        default: return 22
+        }
     }
 
-    // Icons resolved once: urlForApplication + icon(forFile:)
-    // on every body render was repeated LaunchServices work.
+    private func spacing(for count: Int) -> CGFloat {
+        switch count {
+        case ..<3: return 14
+        case 3: return 12
+        case 4: return 10
+        case 5: return 8
+        default: return 7
+        }
+    }
+}
+
+extension LauncherApp {
+    /// Bundle ID first (survives the app moving), stored path as
+    /// fallback. Nil when the app is gone.
+    var resolvedURL: URL? {
+        if !bundleID.isEmpty,
+           let url = NSWorkspace.shared
+               .urlForApplication(withBundleIdentifier: bundleID) {
+            return url
+        }
+        return FileManager.default.fileExists(atPath: path)
+            ? URL(fileURLWithPath: path) : nil
+    }
+
+    // Icons resolved once and cached: urlForApplication +
+    // icon(forFile:) on every body render was repeated
+    // LaunchServices work (Home and Settings both draw these).
     nonisolated(unsafe) private static var iconCache: [String: NSImage] = [:]
 
-    private func icon(for app: Favourite) -> NSImage {
-        if let cached = Self.iconCache[app.bundleID] { return cached }
+    var icon: NSImage {
+        if let cached = Self.iconCache[id] { return cached }
         let image: NSImage
-        if let url = appURL(for: app) {
+        if let url = resolvedURL {
             image = NSWorkspace.shared.icon(forFile: url.path)
         } else {
             image = NSWorkspace.shared.icon(for: .application)
         }
-        Self.iconCache[app.bundleID] = image
+        Self.iconCache[id] = image
         return image
     }
 
-    private func open(_ app: Favourite) {
-        guard let url = appURL(for: app) else { return }
+    func open() {
+        guard let url = resolvedURL else { return }
         NSWorkspace.shared.openApplication(at: url, configuration: .init())
     }
 }

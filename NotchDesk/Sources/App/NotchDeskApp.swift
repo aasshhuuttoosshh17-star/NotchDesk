@@ -93,6 +93,12 @@ final class AppState: ObservableObject, @unchecked Sendable {
     func unpinDrag() {
         dragPinned = false
     }
+
+    /// True while a modal panel (the Settings app picker) is up.
+    /// Clicks in it are "outside" the notch panel, but collapsing
+    /// underneath the picker would strand the user; collapse is
+    /// refused until the picker closes.
+    var modalPinned = false
     @Published var tab: PanelTab = .home {
         didSet { if oldValue != tab { tabChanged() } }
     }
@@ -221,7 +227,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
 
     func collapsePanel() {
         guard panelState != .collapsed, !isCollapsing,
-              !dragPinned else { return }
+              !dragPinned, !modalPinned else { return }
         isCollapsing = true
         notchPanel?.beginCollapse()
         media.setPanelExpanded(false)

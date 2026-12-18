@@ -2,6 +2,31 @@ import Combine
 import Foundation
 import NotchDeskCore
 
+/// One favourite app in the Home launcher. Bundle ID is the
+/// identity (survives the app moving); path is the fallback for
+/// apps LaunchServices can't resolve by ID, and name is cached
+/// for display in Settings even if the app is later uninstalled.
+struct LauncherApp: Codable, Equatable, Identifiable {
+    var bundleID: String
+    var path: String
+    var name: String
+
+    var id: String { bundleID.isEmpty ? path : bundleID }
+
+    static let defaults: [LauncherApp] = [
+        LauncherApp(bundleID: "com.apple.Terminal",
+                    path: "/System/Applications/Utilities/Terminal.app",
+                    name: "Terminal"),
+        LauncherApp(bundleID: "com.apple.calculator",
+                    path: "/System/Applications/Calculator.app",
+                    name: "Calculator"),
+    ]
+
+    /// Home's time zone is 176pt wide; six logos is the most that
+    /// fits without shrinking them into invisibility.
+    static let maxCount = 6
+}
+
 /// All user settings, persisted in UserDefaults. Every property saves
 /// itself on change; there is no separate "apply" step to forget.
 final class SettingsStore: ObservableObject, @unchecked Sendable {
@@ -30,6 +55,14 @@ final class SettingsStore: ObservableObject, @unchecked Sendable {
         showWeather = bool("nd.showWeather", true)
         showLyrics = bool("nd.showLyrics", true)
         showLauncher = bool("nd.showLauncher", true)
+        // Absent key = never customised, keep Terminal + Calculator.
+        // A stored empty list is a deliberate choice and is respected.
+        if let data = defaults.data(forKey: "nd.launcherApps"),
+           let decoded = try? JSONDecoder().decode([LauncherApp].self, from: data) {
+            launcherApps = Array(decoded.prefix(LauncherApp.maxCount))
+        } else {
+            launcherApps = LauncherApp.defaults
+        }
         spotifyPollSeconds = int("nd.spotifyPollSeconds", 1)
         clipClickAction = defaults.string(forKey: "nd.clipClickAction") ?? "copy"
         clipMaxItems = int("nd.clipMaxItems", 200)
@@ -67,6 +100,7 @@ final class SettingsStore: ObservableObject, @unchecked Sendable {
     @Published var showWeather: Bool { didSet { save() } }
     @Published var showLyrics: Bool { didSet { save() } }
     @Published var showLauncher: Bool { didSet { save() } }
+    @Published var launcherApps: [LauncherApp] { didSet { save() } }
 
     // Spotify
     @Published var showArtwork: Bool { didSet { save() } }
@@ -107,6 +141,9 @@ final class SettingsStore: ObservableObject, @unchecked Sendable {
         d.set(showWeather, forKey: "nd.showWeather")
         d.set(showLyrics, forKey: "nd.showLyrics")
         d.set(showLauncher, forKey: "nd.showLauncher")
+        if let data = try? JSONEncoder().encode(launcherApps) {
+            d.set(data, forKey: "nd.launcherApps")
+        }
         d.set(spotifyPollSeconds, forKey: "nd.spotifyPollSeconds")
         d.set(clipClickAction, forKey: "nd.clipClickAction")
         d.set(clipMaxItems, forKey: "nd.clipMaxItems")
@@ -135,6 +172,7 @@ final class SettingsStore: ObservableObject, @unchecked Sendable {
         showWeather = fresh.showWeather
         showLyrics = fresh.showLyrics
         showLauncher = fresh.showLauncher
+        launcherApps = fresh.launcherApps
         spotifyPollSeconds = fresh.spotifyPollSeconds
         clipClickAction = fresh.clipClickAction
         clipMaxItems = fresh.clipMaxItems

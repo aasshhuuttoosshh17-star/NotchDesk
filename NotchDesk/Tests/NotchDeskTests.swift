@@ -58,13 +58,20 @@ final class NotchDeskTests: XCTestCase {
         settings.panelWidth = 600
         settings.clockFormat = "24"
         settings.showLauncher = false
+        // Defaults are Terminal + Calculator until customised.
+        XCTAssertEqual(settings.launcherApps, LauncherApp.defaults)
+        settings.launcherApps = [LauncherApp(bundleID: "com.example.App",
+                                             path: "/Applications/App.app",
+                                             name: "App")]
         let reloaded = SettingsStore(defaults: defaults)
         XCTAssertEqual(reloaded.panelWidth, 600)
         XCTAssertEqual(reloaded.clockFormat, "24")
         XCTAssertFalse(reloaded.showLauncher)
+        XCTAssertEqual(reloaded.launcherApps.map(\.name), ["App"])
         reloaded.resetToDefaults()
         XCTAssertEqual(reloaded.panelWidth, 560)
         XCTAssertTrue(reloaded.showLauncher)
+        XCTAssertEqual(reloaded.launcherApps, LauncherApp.defaults)
     }
 
     // MARK: Stats formatting
