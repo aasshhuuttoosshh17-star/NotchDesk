@@ -600,9 +600,10 @@ private struct ShelfStorageRow: View {
 /// A leaf row observing StarviiService so key/chat publishes
 /// re-render only this section, never the whole Settings list
 /// (same reason as the other leaf rows — scroll smoothness).
-/// The key itself is handled only through KeychainStore: it is
-/// never written to SettingsStore/UserDefaults, and the field
-/// is cleared the moment it is saved (or the row goes away).
+/// The key itself is handled only through KeychainStore: it
+/// lives in the Keychain (only its last four characters are
+/// kept as a display hint), and the field is cleared the
+/// moment it is saved (or the row goes away).
 private struct StarviiSettingsRow: View {
     // Not observed: only used to modal-pin the panel while the
     // clear-history confirmation alert is up.
@@ -838,10 +839,11 @@ private struct StarviiSettingsRow: View {
         }
     }
 
-    /// Cached in state rather than read in `body`: the masked
-    /// form comes from the Keychain, and re-reading it on
-    /// every render (each keystroke in the field re-renders
-    /// this row) would be wasteful.
+    /// Cached in state rather than read in `body`: re-reading
+    /// it on every render (each keystroke in the field
+    /// re-renders this row) would be wasteful. The masked
+    /// form is a stored hint, so this never reads the secret
+    /// or prompts for the keychain password.
     private func refreshMaskedKey() {
         maskedKey = starvii.hasKey ? KeychainStore.maskedDescription() : nil
     }
