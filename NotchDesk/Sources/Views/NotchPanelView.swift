@@ -412,11 +412,7 @@ struct ExpandedView: View {
         // Measure the CONTENT height here, before the fixed-height
         // frame below — measuring after it would just report the
         // panel height back and content-fit would never correct.
-        .background(GeometryReader { geo in
-            Color.clear.preference(key: ContentHeightKey.self,
-                                   value: geo.size.height)
-        })
-        .onPreferenceChange(ContentHeightKey.self) { height in
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
             appState.reportExpandedHeight(height + 2)
         }
         // Fixed final height, top-anchored: tab-switch height
@@ -487,22 +483,12 @@ struct HomeView: View {
 
 // MARK: - Content-fit helpers
 
-struct ContentHeightKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
-    }
-}
-
 /// Scroll view whose height fits its content, up to a cap; beyond the
 /// cap the content scrolls internally and the panel never grows taller.
-private struct FittingHeightKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
-    }
-}
-
+/// Measurement uses onGeometryChange (fires only when the size
+/// actually changes) instead of a GeometryReader + preference inside
+/// the scroll content, which re-ran layout/preference propagation
+/// while scrolling and made Stats/Settings scroll laggy.
 struct FittingScroll<Content: View>: View {
     var maxHeight: CGFloat
     @ViewBuilder var content: Content
@@ -511,13 +497,12 @@ struct FittingScroll<Content: View>: View {
     var body: some View {
         ScrollView {
             content
-                .background(GeometryReader { geo in
-                    Color.clear.preference(key: FittingHeightKey.self,
-                                           value: geo.size.height)
-                })
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                    if abs(height - measured) > 0.5 { measured = height }
+                }
         }
+        .scrollIndicators(.hidden)
         .frame(height: measured > 0 ? min(measured, maxHeight) : nil)
-        .onPreferenceChange(FittingHeightKey.self) { measured = $0 }
     }
 }
 

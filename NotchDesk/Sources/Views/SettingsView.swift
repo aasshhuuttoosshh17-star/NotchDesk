@@ -5,18 +5,18 @@ import SwiftUI
 /// Detailed settings. Used both as the panel's Settings tab and as the
 /// SwiftUI Settings scene window.
 struct SettingsPanelView: View {
+    // NOTE: media/updates are deliberately NOT observed here.
+    // Observing MediaService re-rendered the whole Settings list on
+    // every 1s Spotify poll (visible scroll jank); only the small
+    // permission/updates rows observe them now (see below).
     @ObservedObject var appState: AppState
     @ObservedObject var settings: SettingsStore
-    @ObservedObject var media: MediaService
-    @ObservedObject var updates: UpdateService
     @State private var confirmDeleteAll = false
     @State private var recording: HotkeyManager.Action?
 
     init(appState: AppState) {
         self.appState = appState
         self.settings = appState.settings
-        self.media = appState.media
-        self.updates = appState.updates
     }
 
     var body: some View {
@@ -38,7 +38,11 @@ struct SettingsPanelView: View {
             .padding(16)
         }
         .preferredColorScheme(.dark)
-        .background(Color.black.opacity(0.9))
+        // Solid background only in the standalone Settings window;
+        // in the panel the Liquid Glass background is already there
+        // and a translucent layer over it costs compositing per
+        // scroll frame.
+        .background(appState.panelState == .expanded ? Color.clear : Color.black)
         .alert("Delete all NotchDesk data?", isPresented: $confirmDeleteAll) {
             Button("Delete everything", role: .destructive) { appState.deleteAllData() }
             Button("Cancel", role: .cancel) {}
@@ -82,29 +86,8 @@ struct SettingsPanelView: View {
             toggle("Show album artwork", $settings.showArtwork)
             picker("Refresh interval", selection: $settings.spotifyPollSeconds,
                    options: [(1, "Every second"), (2, "Every 2 seconds"), (5, "Every 5 seconds")])
-            HStack {
-                Text("Automation permission")
-                    .foregroundStyle(.white)
-                Spacer()
-                Text(permissionText)
-                    .foregroundStyle(DesignTokens.secondaryText)
-            }
-            if media.permission == .denied {
-                Button("Open Automation Settings") { media.openAutomationSettings() }
-            } else if media.permission == .notDetermined {
-                Button("Allow control of Spotify") { media.requestPermission() }
-            }
+            SpotifyPermissionRow(media: appState.media)
             note("NotchDesk controls Spotify locally with Apple Events. No Spotify account, no network, no Premium needed.")
-        }
-        .onAppear { media.checkPermission() }
-    }
-
-    private var permissionText: String {
-        switch media.permission {
-        case .granted: return "Allowed"
-        case .denied: return "Denied"
-        case .notDetermined: return "Not asked yet"
-        case .unknown: return media.spotifyRunning ? "Checking…" : "Spotify not running"
         }
     }
 
@@ -159,18 +142,7 @@ struct SettingsPanelView: View {
     private var updatesSection: some View {
         section("Updates") {
             toggle("Check for updates automatically", $settings.updateCheckAutomatically)
-            HStack {
-                Text("Version \(updates.appVersionDisplay)")
-                    .foregroundStyle(DesignTokens.secondaryText)
-                Spacer()
-                Button("Check now") { updates.checkNow() }
-            }
-            if let last = updates.lastCheckAt {
-                note("Last checked \(last.formatted(date: .abbreviated, time: .shortened)).")
-            }
-            if let error = updates.lastCheckError {
-                Text(error).font(.system(size: 12)).foregroundStyle(.orange)
-            }
+            UpdatesRow(updates: appState.updates)
         }
     }
 
@@ -255,5 +227,61 @@ struct SettingsPanelView: View {
         Text(text)
             .font(.system(size: 12))
             .foregroundStyle(DesignTokens.secondaryText)
+    }
+}
+
+/// Leaf rows that observe volatile services, so their 1s publishes
+/// re-render only these rows, never the whole Settings list.
+private struct SpotifyPermissionRow: View {
+    @ObservedObject var media: MediaService
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Automation permission")
+                    .foregroundStyle(.white)
+                Spacer()
+                Text(permissionText)
+                    .foregroundStyle(DesignTokens.secondaryText)
+            }
+            if media.permission == .denied {
+                Button("Open Automation Settings") { media.openAutomationSettings() }
+            } else if media.permission == .notDetermined {
+                Button("Allow control of Spotify") { media.requestPermission() }
+            }
+        }
+        .onAppear { media.checkPermission() }
+    }
+
+    private var permissionText: String {
+        switch media.permission {
+        case .granted: return "Allowed"
+        case .denied: return "Denied"
+        case .notDetermined: return "Not asked yet"
+        case .unknown: return media.spotifyRunning ? "Checking…" : "Spotify not running"
+        }
+    }
+}
+
+private struct UpdatesRow: View {
+    @ObservedObject var updates: UpdateService
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Version \(updates.appVersionDisplay)")
+                    .foregroundStyle(DesignTokens.secondaryText)
+                Spacer()
+                Button("Check now") { updates.checkNow() }
+            }
+            if let last = updates.lastCheckAt {
+                Text("Last checked \(last.formatted(date: .abbreviated, time: .shortened)).")
+                    .font(.system(size: 12))
+                    .foregroundStyle(DesignTokens.secondaryText)
+            }
+            if let error = updates.lastCheckError {
+                Text(error).font(.system(size: 12)).foregroundStyle(.orange)
+            }
+        }
     }
 }

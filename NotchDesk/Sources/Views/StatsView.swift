@@ -200,15 +200,16 @@ struct StatsView: View {
     }
 
     private func bar(_ percent: Double?, height: CGFloat = 7) -> some View {
-        GeometryReader { geo in
-            ZStack(alignment: .leading) {
-                Capsule().fill(Color.white.opacity(0.10))
+        // Scale transform instead of GeometryReader: no layout pass
+        // per bar (there are ~15) on every metrics publish/scroll frame.
+        Capsule().fill(Color.white.opacity(0.10))
+            .overlay(alignment: .leading) {
                 Capsule()
                     .fill(barColor(percent))
-                    .frame(width: geo.size.width * CGFloat(min(100, max(0, percent ?? 0))) / 100)
+                    .scaleEffect(x: CGFloat(min(100, max(0, percent ?? 0))) / 100,
+                                 y: 1, anchor: .leading)
             }
-        }
-        .frame(height: height)
+            .frame(height: height)
     }
 
     private func barColor(_ percent: Double?) -> Color {

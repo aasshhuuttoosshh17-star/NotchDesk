@@ -8,7 +8,7 @@ import SystemConfiguration
 /// Detailed system stats from sanctioned APIs. Any field that cannot be
 /// read stays nil and the UI shows "—", never a fake number.
 final class SystemMetricsService: ObservableObject, @unchecked Sendable {
-    struct Metrics: Sendable {
+    struct Metrics: Sendable, Equatable {
         // CPU
         var cpuPercent: Double?
         var cpuUserPercent: Double?
@@ -117,7 +117,7 @@ final class SystemMetricsService: ObservableObject, @unchecked Sendable {
         m.networkInterface = cachedPrimary.name
         m.networkIP = cachedPrimary.ip
 
-        DispatchQueue.main.async { self.metrics = m }
+        DispatchQueue.main.async { if self.metrics != m { self.metrics = m } }
     }
 
     // MARK: - CPU (host_processor_info, per-core tick deltas)
