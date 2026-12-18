@@ -2,13 +2,14 @@ import AppKit
 import NotchDeskCore
 import SwiftUI
 
-/// Detailed settings. Used both as the panel's Settings tab and as the
-/// SwiftUI Settings scene window.
+/// Detailed settings, organised by feature in tab order. Used both
+/// as the panel's Settings tab (scrolls inside the fixed height)
+/// and as the SwiftUI Settings scene window.
 struct SettingsPanelView: View {
-    // NOTE: media/updates are deliberately NOT observed here.
+    // NOTE: media/updates/shelf are deliberately NOT observed here.
     // Observing MediaService re-rendered the whole Settings list on
     // every 1s Spotify poll (visible scroll jank); only the small
-    // permission/updates rows observe them now (see below).
+    // leaf rows observe volatile services now (see below).
     @ObservedObject var appState: AppState
     @ObservedObject var settings: SettingsStore
     @State private var confirmDeleteAll = false
@@ -20,19 +21,20 @@ struct SettingsPanelView: View {
     }
 
     var body: some View {
-        // In the panel, fills the fixed height and scrolls inside
-        // it; the standalone Settings window gets its own height.
         PanelScroll(height: appState.panelState == .expanded ? nil : 640) {
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 14) {
                 general
-                appearance
-                clock
-                spotify
-                clips
+                panel
+                clockWeather
+                spotifyLyrics
+                home
+                clipboard
+                shelf
                 stats
                 hotkeys
                 updatesSection
                 privacy
+                footer
             }
             .padding(16)
         }
@@ -54,54 +56,77 @@ struct SettingsPanelView: View {
     // MARK: Sections
 
     private var general: some View {
-        section("General") {
-            toggle("Show in menu bar", $settings.showInMenuBar)
-            toggle("Launch at login", $settings.launchAtLogin)
-            toggle("Show time + Spotify when hovering the notch", $settings.hoverExpand)
-            toggle("Close when clicking outside", $settings.collapseOnOutsideClick)
-            picker("Panel width", selection: $settings.panelWidth,
+        section("General", icon: "gearshape.fill") {
+            toggle("menubar.rectangle", "Show in menu bar", $settings.showInMenuBar)
+            divider
+            toggle("power", "Launch at login", $settings.launchAtLogin)
+        }
+    }
+
+    private var panel: some View {
+        section("Panel & hover", icon: "rectangle.topthird.inset.filled") {
+            toggle("cursorarrow.motionlines", "Show time + Spotify when hovering the notch",
+                   $settings.hoverExpand)
+            divider
+            toggle("cursorarrow.click", "Close when clicking outside",
+                   $settings.collapseOnOutsideClick)
+            divider
+            picker("arrow.left.and.right", "Panel width", selection: $settings.panelWidth,
                    options: [(540, "Compact · 540"), (560, "Regular · 560"), (600, "Wide · 600")])
-        }
-    }
-
-    private var appearance: some View {
-        section("Appearance") {
-            picker("Panel style", selection: $settings.appearance,
+            divider
+            picker("circle.lefthalf.filled", "Panel style", selection: $settings.appearance,
                    options: [("glass", "Dark Liquid Glass"), ("black", "Solid black")])
-            toggle("Reduce motion", $settings.reduceMotion)
-            note("The whole app is dark. The collapsed pill is solid black so it blends with the camera notch.")
+            divider
+            toggle("figure.walk.motion", "Reduce motion", $settings.reduceMotion)
+            note("The whole app is dark. The collapsed notch is invisible so it blends with the camera notch.")
         }
     }
 
-    private var clock: some View {
-        section("Clock") {
-            picker("Time format", selection: $settings.clockFormat,
+    private var clockWeather: some View {
+        section("Clock & weather", icon: "clock.fill") {
+            picker("clock", "Time format", selection: $settings.clockFormat,
                    options: [("auto", "Automatic (locale)"), ("12", "12-hour"), ("24", "24-hour")])
-            toggle("Show date", $settings.showDate)
-            toggle("Show weather on hover", $settings.showWeather)
+            divider
+            toggle("calendar", "Show date", $settings.showDate)
+            divider
+            toggle("cloud.sun.fill", "Show weather on hover", $settings.showWeather)
             note("Weather uses your approximate location (Open-Meteo). If location is denied, it falls back to IP-based location. Nothing is stored except the last reading.")
         }
     }
 
-    private var spotify: some View {
-        section("Spotify") {
-            toggle("Show album artwork", $settings.showArtwork)
-            toggle("Show live lyrics on Home", $settings.showLyrics)
-            picker("Refresh interval", selection: $settings.spotifyPollSeconds,
+    private var spotifyLyrics: some View {
+        section("Spotify & lyrics", icon: "music.note") {
+            toggle("photo.fill", "Show album artwork", $settings.showArtwork)
+            divider
+            toggle("text.quote", "Show live lyrics on Home", $settings.showLyrics)
+            divider
+            picker("arrow.clockwise", "Refresh interval", selection: $settings.spotifyPollSeconds,
                    options: [(1, "Every second"), (2, "Every 2 seconds"), (5, "Every 5 seconds")])
+            divider
             SpotifyPermissionRow(media: appState.media)
-            note("NotchDesk controls Spotify locally with Apple Events. No Spotify account, no network, no Premium needed.")
+            note("NotchDesk controls Spotify locally with Apple Events. No Spotify account, no network, no Premium needed. Lyrics come from LRCLIB.")
         }
     }
 
-    private var clips: some View {
-        section("Clipboard") {
-            picker("Clicking saved text", selection: $settings.clipClickAction,
+    private var home: some View {
+        section("Home", icon: "house.fill") {
+            toggle("square.grid.2x2.fill", "Show Terminal + Calculator below the date",
+                   $settings.showLauncher)
+        }
+    }
+
+    private var clipboard: some View {
+        section("Clipboard", icon: "doc.on.clipboard.fill") {
+            picker("cursorarrow.click.2", "Clicking saved text", selection: $settings.clipClickAction,
                    options: [("copy", "Copies it"), ("paste", "Pastes into previous app")])
-            toggle("Close panel after copying", $settings.collapseAfterCopy)
-            picker("Keep at most", selection: $settings.clipMaxItems,
+            divider
+            toggle("xmark.circle", "Close panel after copying", $settings.collapseAfterCopy)
+            divider
+            picker("tray.full.fill", "Keep at most", selection: $settings.clipMaxItems,
                    options: [(50, "50 texts"), (200, "200 texts"), (500, "500 texts")])
-            HStack {
+            divider
+            HStack(spacing: 10) {
+                rowIcon("internaldrive.fill")
                 Text(appState.clips.storageDescription)
                     .foregroundStyle(DesignTokens.secondaryText)
                 Spacer()
@@ -111,18 +136,28 @@ struct SettingsPanelView: View {
         }
     }
 
+    private var shelf: some View {
+        section("Shelf", icon: "tray.fill") {
+            ShelfStorageRow(shelf: appState.shelf)
+            note("Files dropped on the Shelf are copied into NotchDesk, so they stay put even if the original moves. Drag them back out into any app.")
+        }
+    }
+
     private var stats: some View {
-        section("System stats") {
-            picker("Refresh interval", selection: $settings.statsRefreshSeconds,
+        section("Stats", icon: "chart.bar.fill") {
+            picker("arrow.clockwise", "Refresh interval", selection: $settings.statsRefreshSeconds,
                    options: [(1, "Every second"), (2, "Every 2 seconds"), (5, "Every 5 seconds")])
-            toggle("Show per-core CPU", $settings.showPerCore)
+            divider
+            toggle("cpu.fill", "Show per-core CPU usage", $settings.showPerCore)
         }
     }
 
     private var hotkeys: some View {
-        section("Hotkeys") {
-            ForEach(HotkeyManager.Action.allCases, id: \.self) { action in
-                HStack {
+        section("Hotkeys", icon: "command") {
+            ForEach(Array(HotkeyManager.Action.allCases.enumerated()), id: \.element) { index, action in
+                if index > 0 { divider }
+                HStack(spacing: 10) {
+                    rowIcon("keyboard.fill")
                     Text(action.title).foregroundStyle(.white)
                     Spacer()
                     Button(recording == action
@@ -132,6 +167,7 @@ struct SettingsPanelView: View {
                         recordNextKey(for: action)
                     }
                     .buttonStyle(.bordered)
+                    .tint(recording == action ? DesignTokens.spotifyGreen : nil)
                 }
             }
             ForEach(appState.hotkeyConflictLines, id: \.self) { line in
@@ -139,26 +175,48 @@ struct SettingsPanelView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(.orange)
             }
+            note("Click a shortcut, then press the new keys. Esc cancels. Shortcuts need ⌘, ⌥ or ⌃.")
         }
     }
 
     private var updatesSection: some View {
-        section("Updates") {
-            toggle("Check for updates automatically", $settings.updateCheckAutomatically)
+        section("Updates", icon: "arrow.down.circle.fill") {
+            toggle("arrow.triangle.2.circlepath", "Check for updates automatically",
+                   $settings.updateCheckAutomatically)
+            divider
             UpdatesRow(updates: appState.updates)
         }
     }
 
     private var privacy: some View {
-        section("Privacy & data") {
+        section("Privacy & data", icon: "lock.fill") {
             note("Everything is stored only on this Mac. No account, no analytics, nothing uploaded. Album artwork comes from Spotify's image CDN; weather from Open-Meteo; lyrics from LRCLIB — each request contains only what's needed (approximate location, or song title/artist).")
-            HStack {
+            HStack(spacing: 10) {
                 Button("Reset settings") { settings.resetToDefaults(); appState.applySettings() }
                 Spacer()
                 Button("Delete all data", role: .destructive) { confirmDeleteAll = true }
             }
-            Button("Quit NotchDesk") { NSApp.terminate(nil) }
+            divider
+            HStack(spacing: 10) {
+                rowIcon("power")
+                Text("Quit NotchDesk").foregroundStyle(.white)
+                Spacer()
+                Button("Quit") { NSApp.terminate(nil) }
+            }
         }
+    }
+
+    private var footer: some View {
+        VStack(spacing: 3) {
+            Text("NotchDesk \(appState.updates.appVersionDisplay)")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(DesignTokens.secondaryText)
+            Text("Your Mac, one glance away.")
+                .font(.system(size: 11))
+                .foregroundStyle(DesignTokens.tertiaryText)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 2)
     }
 
     // MARK: Hotkey recording
@@ -180,24 +238,26 @@ struct SettingsPanelView: View {
                 shift: flags.contains(.shift),
                 key: key)
             guard shortcut.command || shortcut.option || shortcut.control else { return nil }
-            if appState.hotkeyManager?.rebind(action: action, to: shortcut) == false {
-                appState.refreshHotkeyConflicts()
-            } else {
-                appState.refreshHotkeyConflicts()
-            }
+            appState.hotkeyManager?.rebind(action: action, to: shortcut)
+            appState.refreshHotkeyConflicts()
             return nil
         }
     }
 
     // MARK: Pieces
 
-    private func section<Content: View>(_ title: String,
+    private func section<Content: View>(_ title: String, icon: String,
                                         @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(title.uppercased())
-                .font(.system(size: 10, weight: .semibold))
-                .tracking(0.6)
-                .foregroundStyle(DesignTokens.tertiaryText)
+            HStack(spacing: 7) {
+                Image(systemName: icon)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(DesignTokens.spotifyGreen)
+                Text(title.uppercased())
+                    .font(.system(size: 10, weight: .semibold))
+                    .tracking(0.6)
+                    .foregroundStyle(DesignTokens.tertiaryText)
+            }
             content()
         }
         .padding(14)
@@ -205,15 +265,33 @@ struct SettingsPanelView: View {
         .card()
     }
 
-    private func toggle(_ label: String, _ binding: Binding<Bool>) -> some View {
-        Toggle(label, isOn: binding)
-            .toggleStyle(.switch)
-            .foregroundStyle(.white)
+    private var divider: some View {
+        Rectangle()
+            .fill(Color.white.opacity(0.06))
+            .frame(height: 1)
     }
 
-    private func picker<T: Hashable>(_ label: String, selection: Binding<T>,
+    private func rowIcon(_ name: String) -> some View {
+        Image(systemName: name)
+            .font(.system(size: 13))
+            .foregroundStyle(DesignTokens.secondaryText)
+            .frame(width: 20, alignment: .center)
+    }
+
+    private func toggle(_ icon: String, _ label: String, _ binding: Binding<Bool>) -> some View {
+        HStack(spacing: 10) {
+            rowIcon(icon)
+            Toggle(label, isOn: binding)
+                .toggleStyle(.switch)
+                .tint(DesignTokens.spotifyGreen)
+                .foregroundStyle(.white)
+        }
+    }
+
+    private func picker<T: Hashable>(_ icon: String, _ label: String, selection: Binding<T>,
                                      options: [(T, String)]) -> some View {
-        HStack {
+        HStack(spacing: 10) {
+            rowIcon(icon)
             Text(label).foregroundStyle(.white)
             Spacer()
             Picker(label, selection: selection) {
@@ -233,14 +311,18 @@ struct SettingsPanelView: View {
     }
 }
 
-/// Leaf rows that observe volatile services, so their 1s publishes
+/// Leaf rows that observe volatile services, so their publishes
 /// re-render only these rows, never the whole Settings list.
 private struct SpotifyPermissionRow: View {
     @ObservedObject var media: MediaService
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
+            HStack(spacing: 10) {
+                Image(systemName: "checkmark.shield.fill")
+                    .font(.system(size: 13))
+                    .foregroundStyle(DesignTokens.secondaryText)
+                    .frame(width: 20, alignment: .center)
                 Text("Automation permission")
                     .foregroundStyle(.white)
                 Spacer()
@@ -266,12 +348,43 @@ private struct SpotifyPermissionRow: View {
     }
 }
 
+private struct ShelfStorageRow: View {
+    @ObservedObject var shelf: FileShelfService
+    @State private var confirmClear = false
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "internaldrive.fill")
+                .font(.system(size: 13))
+                .foregroundStyle(DesignTokens.secondaryText)
+                .frame(width: 20, alignment: .center)
+            Text(shelf.items.isEmpty
+                 ? "Shelf is empty"
+                 : "\(shelf.items.count) item\(shelf.items.count == 1 ? "" : "s") · \(shelf.totalSizeText)")
+                .foregroundStyle(DesignTokens.secondaryText)
+            Spacer()
+            Button("Clear shelf") { confirmClear = true }
+                .disabled(shelf.items.isEmpty)
+        }
+        .alert("Clear the Shelf?", isPresented: $confirmClear) {
+            Button("Clear shelf", role: .destructive) { shelf.clearAll() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("NotchDesk's copies will be deleted. Your original files are not touched.")
+        }
+    }
+}
+
 private struct UpdatesRow: View {
     @ObservedObject var updates: UpdateService
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
+            HStack(spacing: 10) {
+                Image(systemName: "info.circle.fill")
+                    .font(.system(size: 13))
+                    .foregroundStyle(DesignTokens.secondaryText)
+                    .frame(width: 20, alignment: .center)
                 Text("Version \(updates.appVersionDisplay)")
                     .foregroundStyle(DesignTokens.secondaryText)
                 Spacer()

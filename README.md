@@ -38,9 +38,9 @@ uploaded anywhere — everything is stored locally on your Mac.
   battery percentage, state, time remaining, health, cycles and
   temperature, disk used/available, and network download/upload rates
   with the active interface and IP address.
-- **Settings** — panel size and style (dark Liquid Glass or solid
-  black), hover behaviour, clock format, Spotify and stats refresh
-  rates, clipboard behaviour, rebindable hotkeys, launch at login, updates.
+- **Settings** — organised by feature: general, panel and hover,
+  clock and weather, Spotify and lyrics, Home launcher, Clipboard,
+  Shelf, Stats, rebindable hotkeys, updates, and privacy/data.
 
 Built for macOS 26 Tahoe, dark theme throughout.
 

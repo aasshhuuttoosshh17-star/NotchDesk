@@ -57,14 +57,14 @@ final class NotchDeskTests: XCTestCase {
         let settings = SettingsStore(defaults: defaults)
         settings.panelWidth = 600
         settings.clockFormat = "24"
-        settings.showSeconds = true
+        settings.showLauncher = false
         let reloaded = SettingsStore(defaults: defaults)
         XCTAssertEqual(reloaded.panelWidth, 600)
         XCTAssertEqual(reloaded.clockFormat, "24")
-        XCTAssertTrue(reloaded.showSeconds)
+        XCTAssertFalse(reloaded.showLauncher)
         reloaded.resetToDefaults()
         XCTAssertEqual(reloaded.panelWidth, 560)
-        XCTAssertFalse(reloaded.showSeconds)
+        XCTAssertTrue(reloaded.showLauncher)
     }
 
     // MARK: Stats formatting

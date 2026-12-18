@@ -25,19 +25,17 @@ final class SettingsStore: ObservableObject, @unchecked Sendable {
         appearance = defaults.string(forKey: "nd.appearance") ?? "glass"
         reduceMotion = bool("nd.reduceMotion", false)
         clockFormat = defaults.string(forKey: "nd.clockFormat") ?? "auto"
-        showSeconds = bool("nd.showSeconds", false)
         showDate = bool("nd.showDate", true)
         showArtwork = bool("nd.showArtwork", true)
         showWeather = bool("nd.showWeather", true)
         showLyrics = bool("nd.showLyrics", true)
-        showSpotifyInPill = bool("nd.showSpotifyInPill", true)
+        showLauncher = bool("nd.showLauncher", true)
         spotifyPollSeconds = int("nd.spotifyPollSeconds", 1)
         clipClickAction = defaults.string(forKey: "nd.clipClickAction") ?? "copy"
         clipMaxItems = int("nd.clipMaxItems", 200)
         collapseAfterCopy = bool("nd.collapseAfterCopy", false)
         statsRefreshSeconds = int("nd.statsRefreshSeconds", 1)
         showPerCore = bool("nd.showPerCore", true)
-        showStatsInPill = bool("nd.showStatsInPill", false)
         updateCheckAutomatically = bool("nd.updateCheckAutomatically", true)
         updateLastCheckAt = defaults.object(forKey: "nd.updateLastCheckAt") as? Date
         toggleShortcut = HotkeyConflict.Shortcut(encoded: defaults.string(forKey: "nd.toggleShortcut") ?? "")
@@ -63,16 +61,15 @@ final class SettingsStore: ObservableObject, @unchecked Sendable {
     // Clock
     /// "auto" (locale), "12", or "24".
     @Published var clockFormat: String { didSet { save() } }
-    @Published var showSeconds: Bool { didSet { save() } }
     @Published var showDate: Bool { didSet { save() } }
 
     // Home extras
     @Published var showWeather: Bool { didSet { save() } }
     @Published var showLyrics: Bool { didSet { save() } }
+    @Published var showLauncher: Bool { didSet { save() } }
 
     // Spotify
     @Published var showArtwork: Bool { didSet { save() } }
-    @Published var showSpotifyInPill: Bool { didSet { save() } }
     @Published var spotifyPollSeconds: Int { didSet { save() } }
 
     // Saved clips
@@ -84,7 +81,6 @@ final class SettingsStore: ObservableObject, @unchecked Sendable {
     // Stats
     @Published var statsRefreshSeconds: Int { didSet { save() } }
     @Published var showPerCore: Bool { didSet { save() } }
-    @Published var showStatsInPill: Bool { didSet { save() } }
 
     // Updates (UpdateService reads/writes these)
     @Published var updateCheckAutomatically: Bool { didSet { save() } }
@@ -106,19 +102,17 @@ final class SettingsStore: ObservableObject, @unchecked Sendable {
         d.set(appearance, forKey: "nd.appearance")
         d.set(reduceMotion, forKey: "nd.reduceMotion")
         d.set(clockFormat, forKey: "nd.clockFormat")
-        d.set(showSeconds, forKey: "nd.showSeconds")
         d.set(showDate, forKey: "nd.showDate")
         d.set(showArtwork, forKey: "nd.showArtwork")
         d.set(showWeather, forKey: "nd.showWeather")
         d.set(showLyrics, forKey: "nd.showLyrics")
-        d.set(showSpotifyInPill, forKey: "nd.showSpotifyInPill")
+        d.set(showLauncher, forKey: "nd.showLauncher")
         d.set(spotifyPollSeconds, forKey: "nd.spotifyPollSeconds")
         d.set(clipClickAction, forKey: "nd.clipClickAction")
         d.set(clipMaxItems, forKey: "nd.clipMaxItems")
         d.set(collapseAfterCopy, forKey: "nd.collapseAfterCopy")
         d.set(statsRefreshSeconds, forKey: "nd.statsRefreshSeconds")
         d.set(showPerCore, forKey: "nd.showPerCore")
-        d.set(showStatsInPill, forKey: "nd.showStatsInPill")
         d.set(updateCheckAutomatically, forKey: "nd.updateCheckAutomatically")
         d.set(updateLastCheckAt, forKey: "nd.updateLastCheckAt")
         d.set(toggleShortcut.encoded, forKey: "nd.toggleShortcut")
@@ -136,19 +130,17 @@ final class SettingsStore: ObservableObject, @unchecked Sendable {
         appearance = fresh.appearance
         reduceMotion = fresh.reduceMotion
         clockFormat = fresh.clockFormat
-        showSeconds = fresh.showSeconds
         showDate = fresh.showDate
         showArtwork = fresh.showArtwork
         showWeather = fresh.showWeather
         showLyrics = fresh.showLyrics
-        showSpotifyInPill = fresh.showSpotifyInPill
+        showLauncher = fresh.showLauncher
         spotifyPollSeconds = fresh.spotifyPollSeconds
         clipClickAction = fresh.clipClickAction
         clipMaxItems = fresh.clipMaxItems
         collapseAfterCopy = fresh.collapseAfterCopy
         statsRefreshSeconds = fresh.statsRefreshSeconds
         showPerCore = fresh.showPerCore
-        showStatsInPill = fresh.showStatsInPill
         updateCheckAutomatically = fresh.updateCheckAutomatically
         toggleShortcut = fresh.toggleShortcut
         saveClipShortcut = fresh.saveClipShortcut
