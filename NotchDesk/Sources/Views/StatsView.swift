@@ -32,7 +32,7 @@ struct StatsView: View {
 
     private func cpuCard(_ m: SystemMetricsService.Metrics) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            sectionTitle("CPU", value: StatsFormat.percent(m.cpuPercent))
+            sectionTitle("CPU Usage", value: StatsFormat.percent(m.cpuPercent))
             bar(m.cpuPercent)
             HStack(spacing: 16) {
                 detail("User", StatsFormat.percent(m.cpuUserPercent))
@@ -63,7 +63,7 @@ struct StatsView: View {
 
     private func memoryCard(_ m: SystemMetricsService.Metrics) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            sectionTitle("Memory",
+            sectionTitle("RAM Usage",
                          value: "\(StatsFormat.gb(m.memoryUsedGB)) / \(StatsFormat.gb(m.memoryTotalGB))")
             bar(percentOf(m.memoryUsedGB, m.memoryTotalGB))
             HStack(spacing: 16) {
@@ -91,7 +91,7 @@ struct StatsView: View {
 
     private func batteryCard(_ m: SystemMetricsService.Metrics) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            sectionTitle("Battery", value: StatsFormat.percent(m.batteryPercent))
+            sectionTitle("Battery Usage", value: StatsFormat.percent(m.batteryPercent))
             if m.batteryPercent == nil {
                 Text("No battery on this Mac.")
                     .font(.system(size: 12))
@@ -135,7 +135,7 @@ struct StatsView: View {
 
     private func diskCard(_ m: SystemMetricsService.Metrics) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            sectionTitle("Disk",
+            sectionTitle("Storage",
                          value: "\(StatsFormat.gb(m.diskUsedGB)) / \(StatsFormat.gb(m.diskTotalGB))")
             bar(percentOf(m.diskUsedGB, m.diskTotalGB))
             HStack(spacing: 16) {
@@ -150,7 +150,7 @@ struct StatsView: View {
 
     private func networkCard(_ m: SystemMetricsService.Metrics) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            sectionTitle("Network", value: "")
+            sectionTitle("Network Speed", value: "")
             HStack(spacing: 16) {
                 detail("Download", "↓ \(StatsFormat.rate(kbps: m.networkDownKBps))")
                 detail("Upload", "↑ \(StatsFormat.rate(kbps: m.networkUpKBps))")
