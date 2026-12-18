@@ -50,10 +50,10 @@ struct SettingsPanelView: View {
         section("General") {
             toggle("Show in menu bar", $settings.showInMenuBar)
             toggle("Launch at login", $settings.launchAtLogin)
-            toggle("Expand when hovering the notch", $settings.hoverExpand)
+            toggle("Show time + Spotify when hovering the notch", $settings.hoverExpand)
             toggle("Close when clicking outside", $settings.collapseOnOutsideClick)
             picker("Panel width", selection: $settings.panelWidth,
-                   options: [(520, "Compact · 520"), (600, "Regular · 600"), (680, "Wide · 680")])
+                   options: [(440, "Compact · 440"), (480, "Regular · 480"), (520, "Wide · 520")])
         }
     }
 
@@ -78,7 +78,6 @@ struct SettingsPanelView: View {
     private var spotify: some View {
         section("Spotify") {
             toggle("Show album artwork", $settings.showArtwork)
-            toggle("Show track in collapsed pill", $settings.showSpotifyInPill)
             picker("Refresh interval", selection: $settings.spotifyPollSeconds,
                    options: [(1, "Every second"), (2, "Every 2 seconds"), (5, "Every 5 seconds")])
             HStack {
@@ -129,7 +128,6 @@ struct SettingsPanelView: View {
             picker("Refresh interval", selection: $settings.statsRefreshSeconds,
                    options: [(1, "Every second"), (2, "Every 2 seconds"), (5, "Every 5 seconds")])
             toggle("Show per-core CPU", $settings.showPerCore)
-            toggle("Show CPU in collapsed pill", $settings.showStatsInPill)
         }
     }
 

@@ -20,7 +20,7 @@ final class SettingsStore: ObservableObject, @unchecked Sendable {
         launchAtLogin = bool("nd.launchAtLogin", false)
         hoverExpand = bool("nd.hoverExpand", true)
         collapseOnOutsideClick = bool("nd.collapseOnOutsideClick", true)
-        panelWidth = int("nd.panelWidth", 600)
+        panelWidth = int("nd.panelWidth", 480)
         appearance = defaults.string(forKey: "nd.appearance") ?? "glass"
         reduceMotion = bool("nd.reduceMotion", false)
         clockFormat = defaults.string(forKey: "nd.clockFormat") ?? "auto"
@@ -51,7 +51,7 @@ final class SettingsStore: ObservableObject, @unchecked Sendable {
     @Published var launchAtLogin: Bool { didSet { save() } }
     @Published var hoverExpand: Bool { didSet { save() } }
     @Published var collapseOnOutsideClick: Bool { didSet { save() } }
-    /// Expanded panel width in points (520 / 600 / 680).
+    /// Expanded panel width in points (440 / 480 / 520).
     @Published var panelWidth: Int { didSet { save() } }
     /// "glass" (dark Liquid Glass) or "black" (solid black).
     @Published var appearance: String { didSet { save() } }

@@ -31,11 +31,12 @@ the app and runs both suites on macOS, plus the core tests on Linux.
 ## Layout
 
 - `NotchDesk/Sources/Shell/` — the notch panel, menu bar item, hotkeys
-- `NotchDesk/Sources/Services/` — clipboard, notes, tasks, timer,
-  workspaces, automation, calendar, search, updates, storage
-- `NotchDesk/Sources/Views/` — SwiftUI panels
-- `NotchDeskCore/` — pure logic: search ranking, timer state machine,
-  automation rules, dev tools, calendar helpers
+- `NotchDesk/Sources/Services/` — Spotify control, saved clips,
+  system metrics, settings, updates
+- `NotchDesk/Sources/Views/` — SwiftUI panels: overview, clips,
+  stats, settings
+- `NotchDeskCore/` — pure logic: hotkey conflict checks and
+  update-feed decisions
 
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) has a bit more detail.
 
@@ -48,12 +49,12 @@ the app and runs both suites on macOS, plus the core tests on Linux.
 - Say what you changed and how you checked it.
 
 One ground rule: NotchDesk is local-first. No accounts, no analytics,
-no tracking, and no network calls beyond update checks. Anything
-that sends user data off the Mac won't be merged.
+no tracking, and no network calls beyond update checks and fetching
+Spotify album artwork. Anything that sends user data off the Mac
+won't be merged.
 
 ## Bugs
 
 Open an issue with your macOS version, what you did, what you
 expected, and what happened instead. A screenshot helps if it's
-visual. Please don't paste private clipboard contents or notes into
-issues.
+visual. Please don't paste private clipboard contents into issues.

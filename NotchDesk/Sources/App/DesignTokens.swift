@@ -9,18 +9,27 @@ enum DesignTokens {
     static let pillCornerRadius: CGFloat = 18
     static let cardCornerRadius: CGFloat = 16
 
-    /// Collapsed pill hanging below the notch.
-    static let pillHeight: CGFloat = 36
-    static let pillMinWidth: CGFloat = 320
+    /// Collapsed pill: exactly the notch's width (derived at runtime),
+    /// hanging directly below it — a short extension of the notch,
+    /// never a long bar. Fallback width for screens without a notch.
+    static let pillHeight: CGFloat = 30
+    static let pillFallbackWidth: CGFloat = 190
 
-    /// Expanded panel height; width comes from Settings.
-    static let panelHeight: CGFloat = 540
-    static let panelHeightCompact: CGFloat = 460
+    /// Hover peek: time on the left, Spotify on the right, down-arrow
+    /// below. Modestly wider than the notch, never screen-spanning.
+    static let hoverHeight: CGFloat = 126
+    static let hoverMaxWidth: CGFloat = 372
+
+    /// Expanded panel: compact by design. Width comes from Settings
+    /// but is clamped so an old wide setting cannot balloon it.
+    static let panelHeight: CGFloat = 462
+    static let panelHeightCompact: CGFloat = 420
+    static let panelMaxWidth: CGFloat = 520
 
     static func panelSize(width: Int, visibleFrame: NSRect) -> CGSize {
-        let w = min(CGFloat(width), max(420, visibleFrame.width - 24))
+        let w = min(CGFloat(width), panelMaxWidth, max(400, visibleFrame.width - 24))
         let h = visibleFrame.height >= panelHeight + 60 ? panelHeight : panelHeightCompact
-        return CGSize(width: w, height: min(h, max(380, visibleFrame.height - 16)))
+        return CGSize(width: w, height: min(h, max(360, visibleFrame.height - 16)))
     }
 
     // Text hierarchy on black/dark glass.

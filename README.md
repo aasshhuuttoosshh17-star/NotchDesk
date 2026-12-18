@@ -1,8 +1,10 @@
 # NotchDesk
 
-A small dark panel that hangs underneath your MacBook's camera notch.
-Hover or click it (or press ⌥Space) and it expands. On a Mac without a
-notch it sits centred below the menu bar.
+A small dark panel that hangs underneath your MacBook's camera notch,
+exactly the notch's width. Hover it and it shows just two things —
+the time on the left, Spotify on the right — with a down-arrow below;
+click the arrow (or press ⌥Space) for the full panel. On a Mac
+without a notch it sits centred below the menu bar.
 
 Free and open source, MIT licensed. No account, no sign-in, nothing
 uploaded anywhere — everything is stored locally on your Mac.
@@ -17,7 +19,7 @@ uploaded anywhere — everything is stored locally on your Mac.
   optional seconds.
 - **Saved clips** — a clipboard you feed yourself. Nothing is captured
   automatically: copy something, press "Save current clipboard" (or
-  ⌥⇧V), and it's there to reuse later. Pin, rename and search clips;
+  ⌥⇧V), and it's there to reuse later. Pin and rename clips;
   click one to copy it back (or paste it into the previous app).
   Password-manager items are never saved.
 - **Detailed system stats** — CPU usage with per-core bars, memory

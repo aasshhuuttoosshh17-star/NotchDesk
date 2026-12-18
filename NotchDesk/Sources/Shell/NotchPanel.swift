@@ -62,11 +62,11 @@ final class NotchHostingView<Content: View>: NSHostingView<Content> {
 final class NotchPanel: NSPanel {
     private let appState: AppState
     private var hosting: NotchHostingView<NotchPanelView>?
-    private(set) var isExpanded = false
+    private(set) var state: PanelState = .collapsed
+    var isExpanded: Bool { state == .expanded }
     private var allowsKey = false
     private nonisolated(unsafe) var outsideClickMonitor: Any?
     private var hoverWork: DispatchWorkItem?
-    private var openedByHover = false
     private nonisolated(unsafe) var screenObserver: NSObjectProtocol?
 
     override var canBecomeKey: Bool { allowsKey }
@@ -78,7 +78,7 @@ final class NotchPanel: NSPanel {
     init(appState: AppState) {
         self.appState = appState
         super.init(contentRect: NSRect(origin: .zero,
-                                       size: CGSize(width: DesignTokens.pillMinWidth,
+                                       size: CGSize(width: DesignTokens.pillFallbackWidth,
                                                     height: DesignTokens.pillHeight)),
                    styleMask: [.borderless, .nonactivatingPanel],
                    backing: .buffered, defer: false)
@@ -155,20 +155,39 @@ final class NotchPanel: NSPanel {
         return NSRect(origin: origin, size: size)
     }
 
+    /// Collapsed: exactly the notch's width, so the pill reads as a
+    /// short extension of the notch itself — not a long bar.
     private func pillSize(on screen: NSScreen) -> CGSize {
         let geo = NotchGeometry.forScreen(screen)
         let width = geo.hasNotch
-            ? max(DesignTokens.pillMinWidth, geo.notchRect.width + 150)
-            : DesignTokens.pillMinWidth
+            ? min(max(geo.notchRect.width, 150), 220)
+            : DesignTokens.pillFallbackWidth
         return CGSize(width: width, height: DesignTokens.pillHeight)
+    }
+
+    /// Hover peek: modestly wider than the notch (time left, Spotify
+    /// right), capped so it never sprawls across the menu bar.
+    private func hoverSize(on screen: NSScreen) -> CGSize {
+        let geo = NotchGeometry.forScreen(screen)
+        let width = geo.hasNotch
+            ? min(max(geo.notchRect.width + 180, 330), DesignTokens.hoverMaxWidth)
+            : DesignTokens.hoverMaxWidth
+        return CGSize(width: width, height: DesignTokens.hoverHeight)
+    }
+
+    private func size(for state: PanelState, on screen: NSScreen) -> CGSize {
+        switch state {
+        case .collapsed: return pillSize(on: screen)
+        case .hover: return hoverSize(on: screen)
+        case .expanded:
+            return DesignTokens.panelSize(width: appState.settings.panelWidth,
+                                          visibleFrame: screen.visibleFrame)
+        }
     }
 
     func reposition() {
         guard let screen = targetScreen() else { orderOut(nil); return }
-        let size = isExpanded
-            ? DesignTokens.panelSize(width: appState.settings.panelWidth,
-                                     visibleFrame: screen.visibleFrame)
-            : pillSize(on: screen)
+        let size = size(for: state, on: screen)
         if isExpanded { appState.expandedPanelSize = size }
         setFrame(frame(for: size, on: screen), display: true)
     }
@@ -176,8 +195,7 @@ final class NotchPanel: NSPanel {
     // MARK: - Expand / collapse
 
     func showCollapsed() {
-        isExpanded = false
-        openedByHover = false
+        state = .collapsed
         allowsKey = false
         hosting?.wantsKeyboard = false
         removeOutsideClickMonitor()
@@ -185,31 +203,33 @@ final class NotchPanel: NSPanel {
         orderFrontRegardless()
     }
 
-    func expand(byHover: Bool = false) {
+    /// Hover peek. Does not become key and does not install the
+    /// outside-click monitor: moving the mouse away collapses it.
+    /// Transport buttons and the seek bar work via first-mouse.
+    func showHover() {
+        guard state == .collapsed, let screen = targetScreen() else { return }
+        state = .hover
+        orderFrontRegardless()
+        animateFrame(to: frame(for: hoverSize(on: screen), on: screen))
+    }
+
+    /// Full panel. Only the down-arrow, hotkey or menu gets here —
+    /// hover alone never does.
+    func expand() {
         guard let screen = targetScreen() else { return }
-        openedByHover = byHover
-        isExpanded = true
+        state = .expanded
+        allowsKey = true
+        hosting?.wantsKeyboard = true
         let size = DesignTokens.panelSize(width: appState.settings.panelWidth,
                                           visibleFrame: screen.visibleFrame)
         appState.expandedPanelSize = size
-        let target = frame(for: size, on: screen)
-        if byHover {
-            // Hover never steals keystrokes.
-            orderFrontRegardless()
-            animateFrame(to: target)
-        } else {
-            allowsKey = true
-            hosting?.wantsKeyboard = true
-            animateFrame(to: target)
-            makeKeyAndOrderFront(nil)
-        }
-        appState.panelVisible = true
+        animateFrame(to: frame(for: size, on: screen))
+        makeKeyAndOrderFront(nil)
         installOutsideClickMonitor()
     }
 
     func collapse() {
-        isExpanded = false
-        openedByHover = false
+        state = .collapsed
         allowsKey = false
         hosting?.wantsKeyboard = false
         removeOutsideClickMonitor()
@@ -217,7 +237,6 @@ final class NotchPanel: NSPanel {
         if let screen = targetScreen() {
             animateFrame(to: frame(for: pillSize(on: screen), on: screen))
         }
-        appState.panelVisible = false
     }
 
     private func animateFrame(to target: NSRect) {
@@ -237,37 +256,28 @@ final class NotchPanel: NSPanel {
     private func hoverChanged(_ inside: Bool) {
         hoverWork?.cancel()
         if inside {
-            guard !isExpanded, appState.settings.hoverExpand else { return }
+            // Hover opens only the peek (time + Spotify + arrow).
+            guard state == .collapsed, appState.settings.hoverExpand else { return }
             let work = DispatchWorkItem { [weak self] in
-                guard let self, !self.isExpanded,
+                guard let self, self.state == .collapsed,
                       self.frame.insetBy(dx: -2, dy: -2).contains(NSEvent.mouseLocation)
                 else { return }
-                self.appState.expandPanel(byHover: true)
+                self.appState.showHover()
             }
             hoverWork = work
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
         } else {
-            guard isExpanded, openedByHover else { return }
+            // Leaving collapses the peek. The full panel stays until
+            // outside-click / Esc / chevron, so typing isn't lost.
+            guard state == .hover else { return }
             let work = DispatchWorkItem { [weak self] in
-                guard let self, self.isExpanded, self.openedByHover,
+                guard let self, self.state == .hover,
                       !self.frame.insetBy(dx: -6, dy: -6).contains(NSEvent.mouseLocation)
                 else { return }
                 self.appState.collapsePanel()
             }
             hoverWork = work
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.28, execute: work)
-        }
-    }
-
-    /// A click inside pins a hover-opened panel and gives it key status,
-    /// so typing and buttons behave normally from then on.
-    func pinFromClick() {
-        guard isExpanded else { return }
-        openedByHover = false
-        if !allowsKey {
-            allowsKey = true
-            hosting?.wantsKeyboard = true
-            makeKeyAndOrderFront(nil)
         }
     }
 
@@ -293,9 +303,6 @@ final class NotchPanel: NSPanel {
     }
 
     override func sendEvent(_ event: NSEvent) {
-        if event.type == .leftMouseDown || event.type == .rightMouseDown {
-            pinFromClick()
-        }
         super.sendEvent(event)
     }
 

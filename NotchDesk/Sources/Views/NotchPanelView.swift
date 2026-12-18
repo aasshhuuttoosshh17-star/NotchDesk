@@ -15,10 +15,10 @@ struct NotchPanelView: View {
 
     var body: some View {
         Group {
-            if appState.panelVisible {
-                ExpandedView(appState: appState)
-            } else {
-                PillView(appState: appState)
+            switch appState.panelState {
+            case .collapsed: PillView(appState: appState)
+            case .hover: HoverView(appState: appState)
+            case .expanded: ExpandedView(appState: appState)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -30,61 +30,244 @@ struct NotchPanelView: View {
 
 struct PillView: View {
     @ObservedObject var appState: AppState
-    @ObservedObject var media: MediaService
-    @ObservedObject var metrics: SystemMetricsService
     @State private var now = Date()
     private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
-    init(appState: AppState) {
-        self.appState = appState
-        self.media = appState.media
-        self.metrics = appState.metrics
-    }
-
     var body: some View {
         Button {
-            appState.expandPanel()
+            appState.showHover()
         } label: {
-            HStack(spacing: 10) {
-                Text(ClockFormat.time(now, settings: appState.settings, compact: true))
-                    .font(.system(size: 15, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(.white)
-                if appState.settings.showSpotifyInPill, let track = media.track {
-                    Image(systemName: track.isPlaying ? "music.note" : "pause.fill")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(DesignTokens.spotifyGreen)
-                    Text(track.title)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(DesignTokens.secondaryText)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-                if appState.settings.showStatsInPill {
-                    Text("CPU \(StatsFormat.percent(metrics.metrics.cpuPercent))")
-                        .font(.system(size: 11, weight: .medium, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(DesignTokens.tertiaryText)
-                }
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.compact.down")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(DesignTokens.tertiaryText)
-            }
-            .padding(.horizontal, 16)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .contentShape(RoundedRectangle(cornerRadius: DesignTokens.pillCornerRadius,
-                                           style: .continuous))
+            Text(ClockFormat.time(now, settings: appState.settings, compact: true))
+                .font(.system(size: 14, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(RoundedRectangle(cornerRadius: DesignTokens.pillCornerRadius,
+                                               style: .continuous))
         }
         .buttonStyle(.plain)
         .background(
             RoundedRectangle(cornerRadius: DesignTokens.pillCornerRadius, style: .continuous)
                 .fill(Color.black))
-        .overlay(
-            RoundedRectangle(cornerRadius: DesignTokens.pillCornerRadius, style: .continuous)
-                .strokeBorder(DesignTokens.cardBorder, lineWidth: 1))
         .onReceive(timer) { now = $0 }
-        .help("Open NotchDesk")
+        .help("Hover for time and Spotify")
+    }
+}
+
+// MARK: - Hover peek: time (left) + Spotify (right) + down-arrow
+
+/// The only thing hover shows. The full panel opens only from the
+/// down-arrow (or hotkey/menu).
+struct HoverView: View {
+    @ObservedObject var appState: AppState
+    @ObservedObject var media: MediaService
+    @State private var now = Date()
+    @State private var seeking: Double?
+    private let timer = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
+
+    init(appState: AppState) {
+        self.appState = appState
+        self.media = appState.media
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(alignment: .center, spacing: 12) {
+                timeSide
+                Divider().frame(height: 74).overlay(DesignTokens.cardBorder)
+                spotifySide
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 10)
+            .frame(maxHeight: .infinity)
+            Button {
+                appState.expandPanel()
+            } label: {
+                Image(systemName: "chevron.compact.down")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(DesignTokens.secondaryText)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 26)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Open NotchDesk")
+        }
+        .panelBackground(appearance: appState.settings.appearance,
+                         cornerRadius: DesignTokens.panelCornerRadius)
+        .padding(1)
+        .onReceive(timer) { now = $0 }
+        .onAppear { media.refresh() }
+    }
+
+    private var timeSide: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text(ClockFormat.time(now, settings: appState.settings, compact: true))
+                    .font(.system(size: 30, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(.white)
+                if let ampm = ClockFormat.amPm(now, settings: appState.settings) {
+                    Text(ampm)
+                        .font(.system(size: 12, weight: .semibold, design: .rounded))
+                        .foregroundStyle(DesignTokens.secondaryText)
+                }
+            }
+            Text(ClockFormat.shortDate(now))
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(DesignTokens.secondaryText)
+                .lineLimit(1)
+        }
+        .frame(width: 96, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private var spotifySide: some View {
+        if let track = media.track {
+            trackSide(track)
+        } else if media.permission == .denied {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Spotify permission needed")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                Button("Open Automation Settings") { media.openAutomationSettings() }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(DesignTokens.spotifyGreen)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else if !media.spotifyInstalled && !media.spotifyRunning {
+            Text("Spotify isn't installed")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(DesignTokens.secondaryText)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            HStack(spacing: 10) {
+                artwork(size: 44)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(media.spotifyRunning ? "Nothing playing" : "Spotify isn't running")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    Text("Press play to start")
+                        .font(.system(size: 11))
+                        .foregroundStyle(DesignTokens.secondaryText)
+                }
+                Spacer(minLength: 0)
+                transportButton("play.fill", size: 18) { media.togglePlayPause() }
+            }
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    private func trackSide(_ track: MediaService.Track) -> some View {
+        let position = seeking ?? MediaService.interpolatedPosition(of: track, now: now)
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 10) {
+                artwork(size: 44)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(track.title)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    Text(track.artist)
+                        .font(.system(size: 11))
+                        .foregroundStyle(DesignTokens.secondaryText)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                transportButton("backward.fill", size: 14) { media.previous() }
+                transportButton(track.isPlaying ? "pause.fill" : "play.fill", size: 19) {
+                    media.togglePlayPause()
+                }
+                transportButton("forward.fill", size: 14) { media.next() }
+            }
+            HStack(spacing: 6) {
+                Text(StatsFormat.trackTime(position))
+                SeekBar(position: position,
+                        duration: max(track.durationSeconds, 1),
+                        onScrub: { seeking = $0 },
+                        onCommit: { target in
+                            media.seek(to: target)
+                            seeking = nil
+                        })
+                Text(StatsFormat.trackTime(track.durationSeconds))
+            }
+            .font(.system(size: 10, design: .rounded))
+            .monospacedDigit()
+            .foregroundStyle(DesignTokens.tertiaryText)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    @ViewBuilder
+    private func artwork(size: CGFloat) -> some View {
+        if appState.settings.showArtwork, let image = media.artwork {
+            Image(nsImage: image)
+                .resizable()
+                .aspectRatio(contentMode: .fill)
+                .frame(width: size, height: size)
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        } else {
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(Color.white.opacity(0.08))
+                .frame(width: size, height: size)
+                .overlay(Image(systemName: "music.note")
+                    .font(.system(size: 16))
+                    .foregroundStyle(DesignTokens.spotifyGreen))
+        }
+    }
+
+    private func transportButton(_ icon: String, size: CGFloat,
+                                 action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: size, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 30, height: 34)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// Draggable seek bar. A custom gesture (not Slider) so dragging works
+/// reliably in the non-key hover panel via first-mouse.
+struct SeekBar: View {
+    var position: Double
+    var duration: Double
+    var onScrub: (Double) -> Void
+    var onCommit: (Double) -> Void
+
+    var body: some View {
+        GeometryReader { geo in
+            let fraction = min(max(position / duration, 0), 1)
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.white.opacity(0.18))
+                Capsule().fill(DesignTokens.spotifyGreen)
+                    .frame(width: max(4, geo.size.width * fraction))
+                Circle().fill(Color.white)
+                    .frame(width: 11, height: 11)
+                    .offset(x: min(max(geo.size.width * fraction - 5.5, 0),
+                                   geo.size.width - 11))
+            }
+            .frame(height: 5)
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0)
+                .onChanged { value in
+                    onScrub(clamped(value.location.x, width: geo.size.width))
+                }
+                .onEnded { value in
+                    onCommit(clamped(value.location.x, width: geo.size.width))
+                })
+        }
+        .frame(height: 18)
+    }
+
+    private func clamped(_ x: CGFloat, width: CGFloat) -> Double {
+        guard width > 0 else { return 0 }
+        return min(max(Double(x / width) * duration, 0), duration)
     }
 }
 
@@ -179,7 +362,7 @@ struct OverviewView: View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(ClockFormat.time(now, settings: appState.settings))
-                    .font(.system(size: 64, weight: .semibold, design: .rounded))
+                    .font(.system(size: 48, weight: .semibold, design: .rounded))
                     .monospacedDigit()
                     .tracking(-1.2)
                     .foregroundStyle(.white)
@@ -205,7 +388,8 @@ struct OverviewView: View {
 
     private var headlineStats: some View {
         let m = metrics.metrics
-        return HStack(spacing: 10) {
+        return LazyVGrid(columns: [GridItem(.flexible(), spacing: 10),
+                                   GridItem(.flexible(), spacing: 10)], spacing: 10) {
             statTile("CPU", StatsFormat.percent(m.cpuPercent),
                      m.perCorePercent.isEmpty ? "\(m.coreCount) cores" : "\(m.coreCount) cores")
             statTile("Memory",
@@ -483,6 +667,12 @@ enum ClockFormat {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "ss"
+        return f.string(from: date)
+    }
+
+    static func shortDate(_ date: Date) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "EEE d MMM"
         return f.string(from: date)
     }
 

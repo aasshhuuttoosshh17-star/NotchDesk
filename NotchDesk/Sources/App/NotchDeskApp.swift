@@ -18,6 +18,15 @@ struct NotchDeskApp: App {
     }
 }
 
+/// The panel's three states. Hover only ever reaches `.hover`
+/// (time + Spotify + down-arrow); only the arrow, hotkey or menu
+/// opens the full `.expanded` panel.
+enum PanelState: Equatable {
+    case collapsed
+    case hover
+    case expanded
+}
+
 enum PanelTab: String, CaseIterable {
     case overview = "Overview"
     case clips = "Clips"
@@ -46,9 +55,10 @@ final class AppState: ObservableObject, @unchecked Sendable {
     weak var menuBar: MenuBarShell?
     weak var hotkeyManager: HotkeyManager?
 
-    @Published var panelVisible = false
+    @Published var panelState: PanelState = .collapsed
+    var panelVisible: Bool { panelState == .expanded }
     @Published var tab: PanelTab = .overview
-    @Published var expandedPanelSize = CGSize(width: 600, height: 540)
+    @Published var expandedPanelSize = CGSize(width: 480, height: 462)
     @Published var hotkeyConflictLines: [String] = []
     /// App that was frontmost before the panel took key status, so
     /// paste-a-clip can return focus to it.
@@ -69,16 +79,26 @@ final class AppState: ObservableObject, @unchecked Sendable {
 
     // MARK: - Panel
 
-    func expandPanel(byHover: Bool = false) {
+    /// Hover peek: time + Spotify only. Never the full panel.
+    func showHover() {
+        guard panelState == .collapsed else { return }
+        panelState = .hover
+        notchPanel?.showHover()
+        media.setPanelExpanded(true)
+    }
+
+    func expandPanel() {
         if !panelVisible {
             previousApp = NSWorkspace.shared.frontmostApplication
         }
-        notchPanel?.expand(byHover: byHover)
+        panelState = .expanded
+        notchPanel?.expand()
         media.setPanelExpanded(true)
         metrics.start(refreshSeconds: settings.statsRefreshSeconds)
     }
 
     func collapsePanel() {
+        panelState = .collapsed
         notchPanel?.collapse()
         media.setPanelExpanded(false)
     }
@@ -101,8 +121,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
         media.setPollSeconds(settings.spotifyPollSeconds)
         if panelVisible {
             metrics.start(refreshSeconds: settings.statsRefreshSeconds)
-            notchPanel?.reposition()
         }
+        notchPanel?.reposition()
         applyLaunchAtLogin()
         updates.applyAutomaticChecksSetting()
     }

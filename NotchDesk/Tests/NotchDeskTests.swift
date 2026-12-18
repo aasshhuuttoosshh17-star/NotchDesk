@@ -55,15 +55,15 @@ final class NotchDeskTests: XCTestCase {
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let settings = SettingsStore(defaults: defaults)
-        settings.panelWidth = 680
+        settings.panelWidth = 520
         settings.clockFormat = "24"
         settings.showSeconds = true
         let reloaded = SettingsStore(defaults: defaults)
-        XCTAssertEqual(reloaded.panelWidth, 680)
+        XCTAssertEqual(reloaded.panelWidth, 520)
         XCTAssertEqual(reloaded.clockFormat, "24")
         XCTAssertTrue(reloaded.showSeconds)
         reloaded.resetToDefaults()
-        XCTAssertEqual(reloaded.panelWidth, 600)
+        XCTAssertEqual(reloaded.panelWidth, 480)
         XCTAssertFalse(reloaded.showSeconds)
     }
 

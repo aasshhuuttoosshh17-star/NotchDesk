@@ -1,12 +1,17 @@
 import AppKit
 import SwiftUI
 
+enum ClipTab: String, CaseIterable {
+    case save = "Save current clipboard"
+    case type = "Type or paste a new clip"
+}
+
 /// Saved clips: only what the user deliberately saved. Nothing is
 /// captured automatically.
 struct ClipsView: View {
     @ObservedObject var appState: AppState
     @ObservedObject var clips: SavedClipsService
-    @State private var query = ""
+    @State private var tab: ClipTab = .save
     @State private var newText = ""
     @State private var renaming: SavedClipsService.Clip?
     @State private var renameText = ""
@@ -19,47 +24,70 @@ struct ClipsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                Button {
-                    clips.saveCurrentClipboard()
-                } label: {
-                    Label("Save current clipboard", systemImage: "plus.circle.fill")
-                        .font(.system(size: 13, weight: .semibold))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background(Capsule().fill(DesignTokens.spotifyGreen.opacity(0.9)))
-                        .foregroundStyle(.black)
-                        .contentShape(Capsule())
+            HStack(spacing: 0) {
+                ForEach(ClipTab.allCases, id: \.self) { item in
+                    Button {
+                        tab = item
+                    } label: {
+                        Text(item.rawValue)
+                            .font(.system(size: 12, weight: .semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 7)
+                            .background(Capsule().fill(tab == item
+                                                       ? Color.white.opacity(0.18)
+                                                       : Color.clear))
+                            .foregroundStyle(tab == item ? .white : DesignTokens.secondaryText)
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
-                Text(appState.settings.saveClipShortcut.description)
-                    .font(.system(size: 11, design: .rounded))
-                    .foregroundStyle(DesignTokens.tertiaryText)
-                Spacer()
-                Text(clips.storageDescription)
-                    .font(.system(size: 11))
-                    .foregroundStyle(DesignTokens.tertiaryText)
+            }
+            .padding(3)
+            .background(Capsule().fill(Color.white.opacity(0.07)))
+            if tab == .save {
+                HStack(spacing: 10) {
+                    Button {
+                        clips.saveCurrentClipboard()
+                    } label: {
+                        Label("Save current clipboard", systemImage: "plus.circle.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(Capsule().fill(DesignTokens.spotifyGreen.opacity(0.9)))
+                            .foregroundStyle(.black)
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    Text(appState.settings.saveClipShortcut.description)
+                        .font(.system(size: 11, design: .rounded))
+                        .foregroundStyle(DesignTokens.tertiaryText)
+                    Spacer()
+                    Text(clips.storageDescription)
+                        .font(.system(size: 11))
+                        .foregroundStyle(DesignTokens.tertiaryText)
+                }
+            } else {
+                HStack(spacing: 8) {
+                    TextField("Type or paste a new clip…", text: $newText)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit(addTyped)
+                    Button("Add", action: addTyped)
+                        .disabled(newText.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
             }
             if let message = clips.lastMessage {
                 Text(message)
                     .font(.system(size: 12))
                     .foregroundStyle(DesignTokens.secondaryText)
             }
-            TextField("Search saved clips", text: $query)
-                .textFieldStyle(.roundedBorder)
-            HStack(spacing: 8) {
-                TextField("Type or paste a new clip…", text: $newText)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit(addTyped)
-                Button("Add", action: addTyped)
-                    .disabled(newText.trimmingCharacters(in: .whitespaces).isEmpty)
-            }
             if clips.clips.isEmpty {
                 emptyState
             } else {
                 ScrollView {
                     LazyVStack(spacing: 8) {
-                        ForEach(clips.search(query)) { clip in
+                        ForEach(clips.clips) { clip in
                             row(clip)
                         }
                     }
