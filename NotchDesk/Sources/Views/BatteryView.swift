@@ -44,10 +44,12 @@ struct BatteryView: View {
                    alignment: .top)
         }
         .task {
-            // Refresh while the tab is visible; stops when it leaves.
+            // The service also refreshes instantly on IOPS change
+            // notifications (connect/disconnect/level); this short
+            // poll while the tab is visible is just a safety net.
             while !Task.isCancelled {
                 battery.refresh()
-                try? await Task.sleep(for: .seconds(10))
+                try? await Task.sleep(for: .seconds(2.5))
             }
         }
     }
