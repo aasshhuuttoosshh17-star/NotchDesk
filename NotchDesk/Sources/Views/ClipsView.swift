@@ -10,6 +10,9 @@ struct ClipsView: View {
     @ObservedObject var clips: SavedClipsService
     @State private var renaming: SavedClipsService.Clip?
     @State private var renameText = ""
+    /// Clip awaiting delete confirmation — deleting is never
+    /// one click; the alert names the text first.
+    @State private var deleting: SavedClipsService.Clip?
     @State private var copiedID: UUID?
     /// "Save new text" editor: the button and the input row swap
     /// in the same place at the top of the tab. The draft and
@@ -75,7 +78,9 @@ struct ClipsView: View {
         .onDisappear {
             // Never leave the panel modal-pinned by an alert
             // whose view went away.
-            if renaming != nil { appState.modalPinned = false }
+            if renaming != nil || deleting != nil {
+                appState.modalPinned = false
+            }
         }
         .alert("Rename saved text", isPresented: Binding(
             get: { renaming != nil },
@@ -89,6 +94,26 @@ struct ClipsView: View {
             Button("Cancel", role: .cancel) {
                 renaming = nil
                 appState.modalPinned = false
+            }
+        }
+        .alert("Delete this saved text?", isPresented: Binding(
+            get: { deleting != nil },
+            set: { if !$0 { deleting = nil; appState.modalPinned = false } })) {
+            // Cancel is the safe default: Return and Esc both
+            // cancel; deleting takes a deliberate click.
+            Button("Cancel", role: .cancel) {
+                deleting = nil
+                appState.modalPinned = false
+            }
+            .keyboardShortcut(.defaultAction)
+            Button("Delete", role: .destructive) {
+                if let clip = deleting { clips.delete(clip) }
+                deleting = nil
+                appState.modalPinned = false
+            }
+        } message: {
+            if let clip = deleting {
+                Text("\u{201C}\(deletePreview(clip))\u{201D} will be deleted. This can't be undone.")
             }
         }
     }
@@ -218,6 +243,22 @@ struct ClipsView: View {
         renaming = clip
     }
 
+    /// Delete confirmation, modal-pinned like the rename alert
+    /// so an outside click in the alert can't collapse the
+    /// panel underneath it.
+    private func presentDelete(_ clip: SavedClipsService.Clip) {
+        appState.modalPinned = true
+        deleting = clip
+    }
+
+    /// Short preview for the confirmation message — the clip
+    /// itself can be arbitrarily long.
+    private func deletePreview(_ clip: SavedClipsService.Clip) -> String {
+        let title = clip.displayTitle
+        guard title.count > 80 else { return title }
+        return String(title.prefix(80)) + "\u{2026}"
+    }
+
     /// Paste only collapses the panel after the service has
     /// verified the previous app is frontmost and posted ⌘V.
     /// On failure the panel stays open showing why (copied
@@ -277,7 +318,7 @@ struct ClipsView: View {
             rowButton("pencil", help: "Rename") {
                 presentRename(clip)
             }
-            rowButton("trash", help: "Delete") { clips.delete(clip) }
+            rowButton("trash", help: "Delete") { presentDelete(clip) }
         }
         .padding(11)
         .card()
@@ -289,7 +330,7 @@ struct ClipsView: View {
             Button(clip.pinned ? "Unpin" : "Pin") { clips.togglePin(clip) }
             Button("Rename") { presentRename(clip) }
             Divider()
-            Button("Delete", role: .destructive) { clips.delete(clip) }
+            Button("Delete", role: .destructive) { presentDelete(clip) }
         }
     }
 

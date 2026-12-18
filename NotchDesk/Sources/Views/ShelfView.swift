@@ -9,6 +9,9 @@ struct ShelfView: View {
     @ObservedObject var shelf: FileShelfService
     @State private var dropTargeted = false
     @State private var confirmClear = false
+    /// Item awaiting delete confirmation — removing is never
+    /// one click; the alert names the file first.
+    @State private var deleting: FileShelfService.Item?
 
     init(appState: AppState) {
         self.appState = appState
@@ -70,7 +73,9 @@ struct ShelfView: View {
         // not for every item at launch.
         .onAppear { shelf.loadThumbnailsIfNeeded() }
         .onDisappear {
-            if confirmClear { appState.modalPinned = false }
+            if confirmClear || deleting != nil {
+                appState.modalPinned = false
+            }
         }
         .onChange(of: confirmClear) { _, presented in
             if !presented { appState.modalPinned = false }
@@ -88,6 +93,42 @@ struct ShelfView: View {
         } message: {
             Text("NotchDesk's copies will be deleted. Your original files are not touched.")
         }
+        .alert(deleteTitle, isPresented: Binding(
+            get: { deleting != nil },
+            set: { if !$0 { deleting = nil; appState.modalPinned = false } })) {
+            // Cancel is the safe default: Return and Esc both
+            // cancel; deleting takes a deliberate click.
+            Button("Cancel", role: .cancel) {
+                deleting = nil
+                appState.modalPinned = false
+            }
+            .keyboardShortcut(.defaultAction)
+            Button("Delete", role: .destructive) {
+                if let item = deleting { shelf.remove(item) }
+                deleting = nil
+                appState.modalPinned = false
+            }
+        } message: {
+            Text("NotchDesk's copy will be deleted. Your original file is not touched.")
+        }
+    }
+
+    /// "Delete <filename> from Shelf?" — filename middle-
+    /// truncated so a long name can't blow up the alert.
+    private var deleteTitle: String {
+        guard let item = deleting else { return "Delete from Shelf?" }
+        let name = item.displayName
+        let shown = name.count > 60
+            ? String(name.prefix(28)) + "\u{2026}" + String(name.suffix(28))
+            : name
+        return "Delete \u{201C}\(shown)\u{201D} from Shelf?"
+    }
+
+    /// Delete confirmation, modal-pinned like Clear shelf so
+    /// clicks in the alert can't collapse the panel.
+    private func presentDelete(_ item: FileShelfService.Item) {
+        appState.modalPinned = true
+        deleting = item
     }
 
     private var emptyState: some View {
@@ -123,7 +164,7 @@ struct ShelfView: View {
             }
             Spacer(minLength: 0)
             Button {
-                shelf.remove(item)
+                presentDelete(item)
             } label: {
                 Image(systemName: "trash")
                     .font(.system(size: 13))
@@ -150,7 +191,7 @@ struct ShelfView: View {
             Button("Show in Finder") { shelf.reveal(item) }
             Divider()
             Button("Remove from Shelf", role: .destructive) {
-                shelf.remove(item)
+                presentDelete(item)
             }
         }
         .help("Drag out to use · double-click to open")
