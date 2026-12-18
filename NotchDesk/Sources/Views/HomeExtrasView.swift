@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-// MARK: - Weather line (Home, under the date)
+// MARK: - Weather line (hover peek, under the date)
 
 struct WeatherLineView: View {
     @ObservedObject var weather: WeatherService
@@ -10,33 +10,36 @@ struct WeatherLineView: View {
         Group {
             switch weather.state {
             case .ready(let reading):
-                HStack(spacing: 5) {
+                HStack(spacing: 4) {
                     Image(systemName: reading.symbol)
-                        .font(.system(size: 13))
+                        .font(.system(size: 12.5))
                         .foregroundStyle(.yellow)
                     Text("\(reading.temperatureText) \(reading.condition)")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                     if !reading.city.isEmpty {
                         Text(reading.city)
-                            .font(.system(size: 12))
+                            .font(.system(size: 11.5))
                             .foregroundStyle(DesignTokens.secondaryText)
                             .lineLimit(1)
+                            .truncationMode(.tail)
                     }
                 }
             case .loading:
                 Text("Weather…")
-                    .font(.system(size: 12))
+                    .font(.system(size: 11.5))
                     .foregroundStyle(DesignTokens.tertiaryText)
             case .unavailable:
                 Text("Weather unavailable")
-                    .font(.system(size: 12))
+                    .font(.system(size: 11.5))
                     .foregroundStyle(DesignTokens.tertiaryText)
             case .idle:
-                Color.clear.frame(height: 16)
+                Color.clear.frame(height: 15)
             }
         }
-        .frame(height: 18)
+        .frame(height: 17)
     }
 }
 

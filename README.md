@@ -1,8 +1,8 @@
 # NotchDesk
 
 Invisible until you need it: move your mouse to your MacBook's camera
-notch and a small dark panel appears underneath it showing just two
-things — the time on the left, Spotify on the right — with a
+notch and a small dark panel appears underneath it showing the
+time, date and weather on the left and Spotify on the right, with a
 down-arrow below; click the arrow (or press ⌥Space) for the full
 panel (Home, Clips, Battery, Shelf, Stats, Settings). On a Mac without a notch, hover
 the top centre of the screen.
@@ -17,8 +17,8 @@ uploaded anywhere — everything is stored locally on your Mac.
   Controlled locally with Apple Events; no Spotify account or Premium
   needed. macOS will ask once for permission to control Spotify.
 - **A big clock** — large, glanceable time and date, 12/24-hour,
-  with current weather underneath and one-click Terminal and
-  Calculator icons.
+  with current weather underneath it in the hover peek and
+  one-click Terminal and Calculator icons on Home.
 - **Live synced lyrics** — on Home, below the seek bar, the current
   line highlights and scrolls in time with the song (LRCLIB).
 - **Battery** — your MacBook plus every connected device that

@@ -66,7 +66,7 @@ struct HoverView: View {
         VStack(spacing: 0) {
             HStack(alignment: .center, spacing: 16) {
                 TimeSideView(appState: appState, compact: true)
-                Divider().frame(height: 96).overlay(DesignTokens.cardBorder)
+                Divider().frame(height: 104).overlay(DesignTokens.cardBorder)
                 SpotifyNowPlayingView(appState: appState, compact: true)
             }
             .padding(.horizontal, 18)
@@ -97,8 +97,8 @@ struct HoverView: View {
     }
 }
 
-/// Time + date, one line, never wrapping. Used by hover (compact) and
-/// Home (large) so both show exactly the same two things.
+/// Time + date, one line, never wrapping. Used by hover (compact,
+/// weather below) and Home (large, favourite apps below).
 struct TimeSideView: View {
     @ObservedObject var appState: AppState
     var compact: Bool
@@ -110,7 +110,7 @@ struct TimeSideView: View {
         // centred in its zone so the block balances the artwork
         // opposite it instead of hugging the left edge with dead
         // space on the right. Date centred under the time.
-        VStack(alignment: .center, spacing: compact ? 5 : 6) {
+        VStack(alignment: .center, spacing: compact ? 4 : 6) {
             Text(ClockFormat.time(now, settings: appState.settings, compact: true))
                 .font(.system(size: compact ? 50 : 56, weight: .heavy, design: .rounded))
                 .monospacedDigit()
@@ -126,14 +126,15 @@ struct TimeSideView: View {
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
             }
-            // Home only (hover stays clean): weather under the date,
-            // then favourite app logos. Nothing else.
-            if !compact {
+            // Hover: weather under the date. Home: favourite app
+            // logos under the date instead. Nothing else either way.
+            if compact {
                 if appState.settings.showWeather {
                     WeatherLineView(weather: appState.weather)
                 }
+            } else {
                 FavouriteAppsView()
-                    .padding(.top, 4)
+                    .padding(.top, 6)
             }
         }
         .frame(width: compact ? 150 : 176, alignment: .center)
@@ -439,9 +440,10 @@ struct ExpandedView: View {
 
 // MARK: - Home: time (left) + Spotify (right), nothing else
 
-/// Time + Spotify, larger than hover, with weather and favourite
-/// apps under the date and live synced lyrics in the full-width
-/// space below the seek slider (Home only — hover never shows
+/// Time + Spotify, larger than hover, with favourite apps under
+/// the date (weather lives in the hover peek) and live synced
+/// lyrics in the full-width space below the seek slider
+/// (Home only — hover never shows
 /// lyrics). Panel height fits this content exactly.
 struct HomeView: View {
     @ObservedObject var appState: AppState
@@ -450,7 +452,7 @@ struct HomeView: View {
         VStack(spacing: 10) {
             HStack(alignment: .center, spacing: 16) {
                 TimeSideView(appState: appState, compact: false)
-                Divider().frame(height: 170).overlay(DesignTokens.cardBorder)
+                Divider().frame(height: 150).overlay(DesignTokens.cardBorder)
                 SpotifyNowPlayingView(appState: appState, compact: false)
             }
             if appState.settings.showLyrics {
@@ -462,9 +464,6 @@ struct HomeView: View {
         .padding(.vertical, 12)
         .onAppear {
             appState.lyrics.setActive(appState.settings.showLyrics)
-            if appState.settings.showWeather {
-                appState.weather.refreshIfStale()
-            }
         }
     }
 }

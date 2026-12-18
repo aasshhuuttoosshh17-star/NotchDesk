@@ -1,7 +1,7 @@
 import CoreLocation
 import Foundation
 
-/// Current weather for Home, from Open-Meteo (free, no API key).
+/// Current weather for the hover peek, from Open-Meteo (free, no API key).
 /// Location comes from CoreLocation when allowed; if the user
 /// declines, it falls back to approximate IP-based location so the
 /// feature still works. Cached for 30 minutes; network always
@@ -34,6 +34,7 @@ final class WeatherService: NSObject, ObservableObject,
     private let locationManager = CLLocationManager()
     private var fetching = false
     private var lastFetchAt: Date?
+    private var lastAttemptAt: Date?
     private var pendingLocationRequest = false
 
     private static let cacheKey = "nd.weather.cache.v1"
@@ -49,7 +50,10 @@ final class WeatherService: NSObject, ObservableObject,
         }
     }
 
-    /// Call when Home becomes visible. No-ops while data is fresh.
+    /// Call when the hover peek (or expanded panel) becomes
+    /// visible. No-ops while data is fresh, and failed attempts
+    /// cool down for 5 minutes so repeated hovers never spam the
+    /// network or re-prompt for location.
     func refreshIfStale() {
         if fetching { return }
         if let lastFetchAt,
@@ -57,6 +61,11 @@ final class WeatherService: NSObject, ObservableObject,
            case .ready = state {
             return
         }
+        if let lastAttemptAt,
+           Date().timeIntervalSince(lastAttemptAt) < 5 * 60 {
+            return
+        }
+        lastAttemptAt = Date()
         fetching = true
         if case .ready = state {} else { state = .loading }
         switch locationManager.authorizationStatus {

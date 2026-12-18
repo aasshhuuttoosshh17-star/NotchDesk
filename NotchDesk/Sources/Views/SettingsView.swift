@@ -78,7 +78,7 @@ struct SettingsPanelView: View {
             picker("Time format", selection: $settings.clockFormat,
                    options: [("auto", "Automatic (locale)"), ("12", "12-hour"), ("24", "24-hour")])
             toggle("Show date", $settings.showDate)
-            toggle("Show weather on Home", $settings.showWeather)
+            toggle("Show weather on hover", $settings.showWeather)
             note("Weather uses your approximate location (Open-Meteo). If location is denied, it falls back to IP-based location. Nothing is stored except the last reading.")
         }
     }

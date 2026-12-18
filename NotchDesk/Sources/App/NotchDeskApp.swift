@@ -77,7 +77,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
     @Published var tab: PanelTab = .home {
         didSet { if panelState == .expanded, tab != oldValue { onTabChange?() } }
     }
-    @Published var expandedPanelSize = CGSize(width: 560, height: 400)
+    @Published var expandedPanelSize = CGSize(width: 560, height: 375)
     /// Measured content height per tab, so the expanded panel fits
     /// its content exactly (short when empty, capped when full).
     /// Seeded with each tab's expected height so the FIRST expand
@@ -85,7 +85,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
     /// to the 462 cap and then shrinking (the visible glitch/lag).
     private(set) var tabHeights: [PanelTab: CGFloat] = [
         // Home: time/music row + full-width lyrics below the seek bar.
-        .home: 400, .clips: 340, .battery: 340, .shelf: 340,
+        .home: 375, .clips: 340, .battery: 340, .shelf: 340,
         .stats: DesignTokens.panelMaxHeight,
         .settings: DesignTokens.panelMaxHeight,
     ]
@@ -150,7 +150,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         }
     }
 
-    /// Hover peek: time + Spotify only. Never the full panel.
+    /// Hover peek: time + weather + Spotify only. Never the full panel.
     func showHover() {
         guard panelState == .collapsed else { return }
         collapseWork?.cancel()
@@ -160,6 +160,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         notchPanel?.showHover()
         revealContent()
         media.setPanelExpanded(true)
+        if settings.showWeather { weather.refreshIfStale() }
     }
 
     func expandPanel() {
