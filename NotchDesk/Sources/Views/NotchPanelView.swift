@@ -13,12 +13,30 @@ struct NotchPanelView: View {
         Group {
             switch appState.panelState {
             case .collapsed: PillView(appState: appState)
-            case .hover: HoverView(appState: appState)
-            case .expanded: ExpandedView(appState: appState)
+            case .hover: HoverView(appState: appState).modifier(reveal)
+            case .expanded: ExpandedView(appState: appState).modifier(reveal)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .preferredColorScheme(.dark)
+    }
+
+    /// Transform reveal from the notch: scale + opacity only, so
+    /// the GPU composites it without relayout or glass-blur
+    /// recompute per frame (the old window-frame animation did
+    /// both, every frame).
+    private var reveal: RevealModifier {
+        RevealModifier(shown: appState.contentShown)
+    }
+}
+
+struct RevealModifier: ViewModifier {
+    var shown: Bool
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(x: shown ? 1 : 0.72, y: shown ? 1 : 0.45,
+                         anchor: .top)
+            .opacity(shown ? 1 : 0)
     }
 }
 
@@ -67,6 +85,10 @@ struct HoverView: View {
             .buttonStyle(.plain)
             .help("Open NotchDesk")
         }
+        // Fixed at final size from the first frame: no relayout
+        // during the reveal transform.
+        .frame(width: appState.hoverPanelSize.width - 2,
+               height: appState.hoverPanelSize.height - 2)
         .panelBackground(appearance: appState.settings.appearance,
                          cornerRadius: DesignTokens.panelCornerRadius)
         .padding(1)
@@ -385,9 +407,11 @@ struct ExpandedView: View {
             .frame(maxWidth: .infinity)
         }
         // Fixed at the final panel width from the first frame, so
-        // content never reflows or clips while the window animates
-        // from hover size to expanded size.
+        // content never reflows or clips during the reveal.
         .frame(width: appState.expandedPanelSize.width - 2) // minus .padding(1) below
+        // Measure the CONTENT height here, before the fixed-height
+        // frame below — measuring after it would just report the
+        // panel height back and content-fit would never correct.
         .background(GeometryReader { geo in
             Color.clear.preference(key: ContentHeightKey.self,
                                    value: geo.size.height)
@@ -395,6 +419,10 @@ struct ExpandedView: View {
         .onPreferenceChange(ContentHeightKey.self) { height in
             appState.reportExpandedHeight(height + 2)
         }
+        // Fixed final height, top-anchored: tab-switch height
+        // animation reveals/clips this instead of relayouting it.
+        .frame(height: appState.expandedPanelSize.height - 2,
+               alignment: .top)
         .panelBackground(appearance: appState.settings.appearance,
                          cornerRadius: DesignTokens.panelCornerRadius)
         .padding(1)

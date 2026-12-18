@@ -97,7 +97,9 @@ final class NotchPanel: NSPanel {
         isMovable = false
         isMovableByWindowBackground = false
         ignoresMouseEvents = false
-        acceptsMouseMovedEvents = true
+        // Entered/exited tracking only; mouseMoved events would
+        // flood the main thread for no benefit.
+        acceptsMouseMovedEvents = false
         becomesKeyOnlyIfNeeded = true
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         level = .statusBar // above menu bar (24); set last, never isFloatingPanel
@@ -253,8 +255,15 @@ final class NotchPanel: NSPanel {
     func showHover() {
         guard state == .collapsed, let screen = targetScreen() else { return }
         state = .hover
+        // Window jumps straight to final size; SwiftUI animates the
+        // content reveal as a GPU transform. Animating the window
+        // frame relayouts SwiftUI + recomputes the glass blur on
+        // every frame — the hover lag.
+        let size = hoverSize(on: screen)
+        appState.hoverPanelSize = size
+        animatingUntil = Date().addingTimeInterval(0.3)
+        setFrame(frame(for: size, on: screen), display: false)
         orderFrontRegardless()
-        animateFrame(to: frame(for: hoverSize(on: screen), on: screen))
     }
 
     /// Full panel. Only the down-arrow, hotkey or menu gets here —
@@ -268,9 +277,21 @@ final class NotchPanel: NSPanel {
                                           height: appState.expandedHeight,
                                           visibleFrame: screen.visibleFrame)
         appState.expandedPanelSize = size
-        animateFrame(to: frame(for: size, on: screen))
+        animatingUntil = Date().addingTimeInterval(0.3)
+        setFrame(frame(for: size, on: screen), display: false)
         makeKeyAndOrderFront(nil)
         installOutsideClickMonitor()
+    }
+
+    /// Start of the exit animation: drop key status and the
+    /// outside-click monitor immediately (paste-a-clip reactivates
+    /// the previous app right away), while the window frame only
+    /// snaps back to the notch once the transform finishes.
+    func beginCollapse() {
+        allowsKey = false
+        hosting?.wantsKeyboard = false
+        removeOutsideClickMonitor()
+        if isKeyWindow { resignKey() }
     }
 
     func collapse() {
@@ -279,8 +300,10 @@ final class NotchPanel: NSPanel {
         hosting?.wantsKeyboard = false
         removeOutsideClickMonitor()
         if isKeyWindow { resignKey() }
+        // Exit transform already played in SwiftUI; snap the window
+        // back to the invisible notch trigger.
         if let screen = targetScreen() {
-            animateFrame(to: frame(for: pillSize(on: screen), on: screen))
+            setFrame(frame(for: pillSize(on: screen), on: screen), display: false)
         }
     }
 
@@ -297,17 +320,24 @@ final class NotchPanel: NSPanel {
         animateFrame(to: frame(for: size, on: screen))
     }
 
+    /// Frame animation is now ONLY for tab-switch / content-fit
+    /// height changes while already expanded (content is fixed at
+    /// final size and top-anchored, so the window just reveals or
+    /// clips it — no relayout). Appear/expand/collapse use the
+    /// SwiftUI transform reveal instead. display:false avoids a
+    /// synchronous redraw on every animation frame.
     private func animateFrame(to target: NSRect) {
         if DesignTokens.reduceMotion {
             animatingUntil = .distantPast
-            setFrame(target, display: true)
+            setFrame(target, display: false)
             return
         }
-        animatingUntil = Date().addingTimeInterval(0.24)
+        animatingUntil = Date().addingTimeInterval(0.22)
         NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.22
+            context.duration = 0.2
             context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            animator().setFrame(target, display: true)
+            context.allowsImplicitAnimation = true
+            animator().setFrame(target, display: false)
         }
     }
 
@@ -316,6 +346,11 @@ final class NotchPanel: NSPanel {
     private func hoverChanged(_ inside: Bool) {
         hoverWork?.cancel()
         if inside {
+            // Re-entering mid-exit cancels the collapse.
+            if appState.isCollapsing {
+                appState.cancelCollapse()
+                return
+            }
             // Hover opens only the peek (time + Spotify + arrow).
             guard state == .collapsed, appState.settings.hoverExpand else { return }
             let work = DispatchWorkItem { [weak self] in
@@ -325,7 +360,9 @@ final class NotchPanel: NSPanel {
                 self.appState.showHover()
             }
             hoverWork = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
+            // Near-instant: 0.12s read as lag. Exit grace (0.28s)
+            // below still prevents flicker when crossing the notch.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.04, execute: work)
         } else {
             // Leaving collapses the peek. The full panel stays until
             // outside-click / Esc / chevron, so typing isn't lost.

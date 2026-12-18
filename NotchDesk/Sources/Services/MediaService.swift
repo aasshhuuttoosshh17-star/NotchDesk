@@ -147,7 +147,11 @@ final class MediaService: ObservableObject, @unchecked Sendable {
     func setPanelExpanded(_ expanded: Bool) {
         panelExpanded = expanded
         restartTimer()
-        if expanded { refresh() }
+        // Deferred: refresh() runs AppleScript synchronously on the
+        // main thread; doing it at hover/expand start hitched the
+        // reveal animation. Cached track shows instantly, this
+        // corrects it a beat later.
+        if expanded { scheduleRefresh(delay: 0.3) }
     }
 
     func setPollSeconds(_ seconds: Int) {

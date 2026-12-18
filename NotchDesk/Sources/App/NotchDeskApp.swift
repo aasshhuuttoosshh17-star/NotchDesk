@@ -57,6 +57,15 @@ final class AppState: ObservableObject, @unchecked Sendable {
 
     @Published var panelState: PanelState = .collapsed
     var panelVisible: Bool { panelState == .expanded }
+    /// Drives the GPU transform reveal (scale + opacity from the
+    /// notch). The window itself jumps straight to its final frame;
+    /// animating the NSWindow frame forced a full SwiftUI relayout
+    /// and Liquid Glass blur recompute on every animation frame,
+    /// which is what read as lag on hover/click.
+    @Published var contentShown = false
+    @Published var hoverPanelSize = CGSize(width: 500, height: 154)
+    private var collapseWork: DispatchWorkItem?
+    private(set) var isCollapsing = false
     @Published var tab: PanelTab = .home {
         didSet { if panelState == .expanded, tab != oldValue { onTabChange?() } }
     }
@@ -118,33 +127,84 @@ final class AppState: ObservableObject, @unchecked Sendable {
 
     // MARK: - Panel
 
+    private func revealContent() {
+        // Next runloop turn, so SwiftUI first renders the content at
+        // its scaled-down start state, then springs to full size.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.isCollapsing else { return }
+            withAnimation(DesignTokens.panelAnimation) {
+                self.contentShown = true
+            }
+        }
+    }
+
     /// Hover peek: time + Spotify only. Never the full panel.
     func showHover() {
         guard panelState == .collapsed else { return }
+        collapseWork?.cancel()
+        isCollapsing = false
+        contentShown = false
         panelState = .hover
         notchPanel?.showHover()
+        revealContent()
         media.setPanelExpanded(true)
     }
 
     func expandPanel() {
+        collapseWork?.cancel()
+        isCollapsing = false
         if !panelVisible {
             previousApp = NSWorkspace.shared.frontmostApplication
         }
         // Publish the final size BEFORE the view swaps to expanded,
-        // so content is laid out once at its final width and never
-        // reflows/clips while the window frame animates.
+        // so content is laid out once at its final size and never
+        // reflows/clips during the reveal.
         expandedPanelSize = CGSize(width: expandedWidth, height: expandedHeight)
+        let alreadyShown = panelState == .expanded && contentShown
+        if !alreadyShown { contentShown = false }
         panelState = .expanded
         notchPanel?.expand()
+        if !alreadyShown { revealContent() }
         media.setPanelExpanded(true)
         metrics.start(refreshSeconds: settings.statsRefreshSeconds)
     }
 
     func collapsePanel() {
-        panelState = .collapsed
-        notchPanel?.collapse()
+        guard panelState != .collapsed, !isCollapsing else { return }
+        isCollapsing = true
+        notchPanel?.beginCollapse()
         media.setPanelExpanded(false)
         metrics.stop()
+        withAnimation(.easeOut(duration: 0.16)) {
+            contentShown = false
+        }
+        // Shrink the window back to the invisible notch trigger only
+        // after the exit transform finishes.
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.isCollapsing = false
+            self.panelState = .collapsed
+            self.notchPanel?.collapse()
+        }
+        collapseWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.17, execute: work)
+    }
+
+    /// Mouse came back during the exit animation: cancel the
+    /// collapse and spring the content back instead of getting
+    /// stuck invisible under the cursor.
+    func cancelCollapse() {
+        guard isCollapsing else { return }
+        collapseWork?.cancel()
+        isCollapsing = false
+        if panelVisible { notchPanel?.expand() }
+        media.setPanelExpanded(true)
+        if panelVisible {
+            metrics.start(refreshSeconds: settings.statsRefreshSeconds)
+        }
+        withAnimation(DesignTokens.panelAnimation) {
+            contentShown = true
+        }
     }
 
     func togglePanel() {

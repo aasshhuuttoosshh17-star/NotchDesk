@@ -59,7 +59,7 @@ enum DesignTokens {
     }
     static var panelAnimation: Animation {
         reduceMotion ? .linear(duration: 0.01)
-                     : .spring(response: 0.32, dampingFraction: 0.86)
+                     : .spring(response: 0.28, dampingFraction: 0.88)
     }
 }
 
