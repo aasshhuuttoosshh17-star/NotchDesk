@@ -2,11 +2,12 @@ import AppKit
 import Combine
 import Foundation
 
-/// Saved clips — manual-feed only.
+/// Saved text (Clipboard tab) — manual-feed only.
 ///
-/// Nothing is ever captured automatically: the pasteboard is read once,
-/// at the moment the user presses "Save current clipboard" or its
-/// hotkey. There is no polling and no background watching.
+/// Nothing is ever captured automatically and the pasteboard is
+/// never read: an item exists only because the user typed or
+/// pasted it into the "Save new text" box and pressed Save.
+/// There is no polling and no background watching.
 final class SavedClipsService: ObservableObject, @unchecked Sendable {
     struct Clip: Codable, Identifiable, Equatable, Sendable {
         var id: UUID
@@ -27,7 +28,7 @@ final class SavedClipsService: ObservableObject, @unchecked Sendable {
     }
 
     enum SaveResult: Equatable {
-        case saved, alreadySaved, empty, concealed
+        case saved, alreadySaved, empty
     }
 
     @Published private(set) var clips: [Clip] = []
@@ -61,28 +62,11 @@ final class SavedClipsService: ObservableObject, @unchecked Sendable {
     // MARK: - Save (deliberate only)
 
     @discardableResult
-    func saveCurrentClipboard() -> SaveResult {
-        let pb = NSPasteboard.general
-        let types = pb.types ?? []
-        // Password managers mark concealed/transient content; never
-        // store it, even when asked — the user copied a password, not
-        // a snippet.
-        let concealed = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
-        let transient = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
-        if types.contains(concealed) || types.contains(transient) {
-            lastMessage = "That looks like a password or temporary item, so it wasn't saved."
-            return .concealed
-        }
-        guard let text = pb.string(forType: .string),
-              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            lastMessage = "Clipboard is empty — copy something first."
-            return .empty
-        }
-        return add(text: text, sourceApp: NSWorkspace.shared.frontmostApplication?.localizedName ?? "")
-    }
-
-    @discardableResult
     func add(text: String, title: String = "", sourceApp: String = "") -> SaveResult {
+        // No length limit; only surrounding whitespace is trimmed,
+        // so dedupe and display compare the real content.
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return .empty }
         if let existing = clips.firstIndex(where: { $0.text == text }) {
             // Dedupe: move to top instead of creating a copy.
             var clip = clips.remove(at: existing)
@@ -167,7 +151,7 @@ final class SavedClipsService: ObservableObject, @unchecked Sendable {
 
     var storageDescription: String {
         let bytes = (try? Data(contentsOf: fileURL).count) ?? 0
-        return "\(clips.count) clips · \(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file))"
+        return "\(clips.count) saved · \(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file))"
     }
 
     // MARK: - Persistence

@@ -16,12 +16,13 @@ without stealing focus from the frontmost app.
   surfaced in Settings).
 - **Services** (`NotchDesk/Sources/Services/`) — Spotify control
   (AppleScript, with the distributed playback notification as a
-  re-query hint), saved clips (manual-feed only, JSON in Application
-  Support), system metrics (Mach host statistics, IOPowerSources,
+  re-query hint), saved clipboard text (manual-feed only: typed or pasted
+  into the Clipboard tab, JSON in Application Support), system metrics (Mach host statistics, IOPowerSources,
   URLResourceValues, interface counters), settings (UserDefaults),
   updates (Sparkle).
-- **Views** (`NotchDesk/Sources/Views/`) — pill, Overview (big clock,
-  Spotify, headline stats), Clips, Stats, Settings. Dark throughout:
+- **Views** (`NotchDesk/Sources/Views/`) — pill, Home (big clock,
+  Spotify, lyrics), Clipboard, Battery, Shelf, Stats, Settings.
+  Dark throughout:
   solid black pill, dark Liquid Glass or solid black panel.
 - **Core** (`NotchDeskCore/`) — pure logic with no AppKit: hotkey
   conflict checks and update-feed decisions. SwiftPM package, tests on
@@ -29,6 +30,6 @@ without stealing focus from the frontmost app.
 
 ## Storage
 
-Settings in UserDefaults (`nd.*` keys). Saved clips as JSON in
+Settings in UserDefaults (`nd.*` keys). Saved clipboard text as JSON in
 `~/Library/Application Support/NotchDesk/saved-clips.json`. No
 database, no account, no server.

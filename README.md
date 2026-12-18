@@ -4,7 +4,7 @@ Invisible until you need it: move your mouse to your MacBook's camera
 notch and a small dark panel appears underneath it showing the
 time, date and weather on the left and Spotify on the right, with a
 down-arrow below; click the arrow (or press ⌥Space) for the full
-panel (Home, Clips, Battery, Shelf, Stats, Settings). On a Mac without a notch, hover
+panel (Home, Clipboard, Battery, Shelf, Stats, Settings). On a Mac without a notch, hover
 the top centre of the screen.
 
 Free and open source, MIT licensed. No account, no sign-in, nothing
@@ -28,11 +28,11 @@ uploaded anywhere — everything is stored locally on your Mac.
   in (or drag them straight onto the notch); drag them back out
   into any app later. Files are copied into NotchDesk's own
   folder so they survive the originals moving.
-- **Saved clips** — a clipboard you feed yourself. Nothing is captured
-  automatically: copy something, press "Save current clipboard" (or
-  ⌥⇧V), and it's there to reuse later. Pin and rename clips;
-  click one to copy it back (or paste it into the previous app).
-  Password-manager items are never saved.
+- **Clipboard** — saved text you feed yourself. Nothing is captured
+  automatically: press "Save new text" (or ⌥⇧V), type or paste
+  whatever you want to keep, and it's there to reuse later. Pin
+  and rename saved text; click one to copy it back (or paste it
+  into the previous app).
 - **Detailed system stats** — CPU usage with per-core bars, memory
   used/free/app/wired/compressed/cached in GB with pressure and swap,
   battery percentage, state, time remaining, health, cycles and
@@ -40,7 +40,7 @@ uploaded anywhere — everything is stored locally on your Mac.
   with the active interface and IP address.
 - **Settings** — panel size and style (dark Liquid Glass or solid
   black), hover behaviour, clock format, Spotify and stats refresh
-  rates, clip behaviour, rebindable hotkeys, launch at login, updates.
+  rates, clipboard behaviour, rebindable hotkeys, launch at login, updates.
 
 Built for macOS 26 Tahoe, dark theme throughout.
 
@@ -75,10 +75,11 @@ cd NotchDeskCore && swift test
 
 ## Privacy
 
-Everything lives on your Mac: settings in UserDefaults, saved clips
+Everything lives on your Mac: settings in UserDefaults, saved clipboard text
 and shelf files in `~/Library/Application Support/NotchDesk/`. No
 analytics, no tracking, no server. NotchDesk does not watch your
-clipboard — a clip is saved only when you press Save. Network traffic
+clipboard — text is saved only when you type or paste it in and
+press Save. Network traffic
 is only: the update check, album artwork from Spotify's image CDN,
 weather from Open-Meteo (approximate location, cached 30 minutes),
 and lyrics from LRCLIB (song title/artist/duration).
@@ -86,7 +87,7 @@ and lyrics from LRCLIB (song title/artist/duration).
 Permissions are asked for only when a feature needs them: Automation
 (to control Spotify), Location (for weather; declining falls back to
 approximate IP-based location), and, if you choose paste-on-click for
-clips, Accessibility. Settings can delete all local data.
+saved text, Accessibility. Settings can delete all local data.
 
 ## Contributing
 

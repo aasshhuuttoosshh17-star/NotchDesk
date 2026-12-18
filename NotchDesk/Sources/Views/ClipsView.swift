@@ -1,14 +1,21 @@
 import AppKit
 import SwiftUI
 
-/// Saved clips: only what the user deliberately saved. Nothing is
-/// captured automatically.
+/// Clipboard: text the user deliberately typed or pasted in and
+/// saved for reuse. Nothing is captured automatically — the
+/// pasteboard is never read here; pasting into the input box is
+/// the user's own deliberate act.
 struct ClipsView: View {
     @ObservedObject var appState: AppState
     @ObservedObject var clips: SavedClipsService
     @State private var renaming: SavedClipsService.Clip?
     @State private var renameText = ""
     @State private var copiedID: UUID?
+    /// "Save new text" editor: the button and the input row swap
+    /// in the same place at the top of the tab.
+    @State private var editing = false
+    @State private var draft = ""
+    @FocusState private var inputFocused: Bool
 
     init(appState: AppState) {
         self.appState = appState
@@ -17,21 +24,10 @@ struct ClipsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                Spacer()
-                Button {
-                    clips.saveCurrentClipboard()
-                } label: {
-                    Label("Save current clipboard", systemImage: "plus.circle.fill")
-                        .font(.system(size: 13, weight: .semibold))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background(Capsule().fill(DesignTokens.spotifyGreen.opacity(0.9)))
-                        .foregroundStyle(.black)
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                Spacer()
+            if editing {
+                editorRow
+            } else {
+                saveNewTextButton
             }
             if let message = clips.lastMessage {
                 Text(message)
@@ -53,7 +49,11 @@ struct ClipsView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .alert("Rename clip", isPresented: Binding(
+        .onAppear { consumeEditorRequest() }
+        .onChange(of: appState.clipboardEditorPending) { _, pending in
+            if pending { consumeEditorRequest() }
+        }
+        .alert("Rename saved text", isPresented: Binding(
             get: { renaming != nil },
             set: { if !$0 { renaming = nil } })) {
             TextField("Title", text: $renameText)
@@ -66,12 +66,127 @@ struct ClipsView: View {
     }
 
 
+    // MARK: - Save new text
+
+    private var saveNewTextButton: some View {
+        HStack(spacing: 10) {
+            Spacer()
+            Button {
+                startEditing()
+            } label: {
+                Label("Save new text", systemImage: "plus.circle.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(Capsule().fill(DesignTokens.spotifyGreen.opacity(0.9)))
+                    .foregroundStyle(.black)
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            Spacer()
+        }
+        // Same footprint the editor row starts with, so swapping
+        // button <-> input does not shift the list below.
+        .frame(height: 34)
+    }
+
+    /// Input row in the button's place: type or paste (no length
+    /// limit; the box grows to 4 lines, then scrolls inside, and
+    /// the list below shrinks/scrolls within the fixed panel
+    /// height), cancel, and Save at the rightmost end.
+    /// Return inserts a newline (multiline text), ⌘Return saves,
+    /// Esc cancels.
+    private var editorRow: some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            TextField("Type or paste text…", text: $draft, axis: .vertical)
+                .textFieldStyle(.plain)
+                .font(.system(size: 13))
+                .foregroundStyle(.white)
+                .lineLimit(1...4)
+                .focused($inputFocused)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .frame(minHeight: 34, alignment: .topLeading)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(DesignTokens.cardFill))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(inputFocused
+                                  ? DesignTokens.spotifyGreen.opacity(0.6)
+                                  : DesignTokens.cardBorder, lineWidth: 1))
+                .onSubmit { saveDraft() }
+            Button {
+                cancelEditing()
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 17))
+                    .foregroundStyle(DesignTokens.secondaryText)
+                    .frame(width: 28, height: 34)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut(.cancelAction)
+            .help("Cancel (Esc)")
+            Button {
+                saveDraft()
+            } label: {
+                Text("Save")
+                    .font(.system(size: 13, weight: .semibold))
+                    .padding(.horizontal, 16)
+                    .frame(height: 34)
+                    .background(Capsule().fill(DesignTokens.spotifyGreen.opacity(0.9)))
+                    .foregroundStyle(.black)
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(trimmedDraft.isEmpty)
+            .opacity(trimmedDraft.isEmpty ? 0.45 : 1)
+            .keyboardShortcut(.return, modifiers: .command)
+            .help("Save (⌘Return)")
+        }
+    }
+
+    private var trimmedDraft: String {
+        draft.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func startEditing() {
+        withAnimation(DesignTokens.panelAnimation) { editing = true }
+        // Focus after the row is in the hierarchy (and after the
+        // panel has taken key status on the hotkey path).
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            inputFocused = true
+        }
+    }
+
+    private func saveDraft() {
+        let text = trimmedDraft
+        guard !text.isEmpty else { return }
+        clips.add(text: text)
+        draft = ""
+        inputFocused = false
+        withAnimation(DesignTokens.panelAnimation) { editing = false }
+    }
+
+    private func cancelEditing() {
+        draft = ""
+        inputFocused = false
+        withAnimation(DesignTokens.panelAnimation) { editing = false }
+    }
+
+    /// Hotkey / menu asked for the editor: open it focused,
+    /// whether the tab was already showing or just appeared.
+    private func consumeEditorRequest() {
+        guard appState.clipboardEditorPending else { return }
+        appState.clipboardEditorPending = false
+        startEditing()
+    }
+
     private var emptyState: some View {
         VStack(spacing: 8) {
             Image(systemName: "doc.on.clipboard")
                 .font(.system(size: 30))
                 .foregroundStyle(DesignTokens.tertiaryText)
-            Text("No saved clips yet")
+            Text("No saved text yet")
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(.white)
         }

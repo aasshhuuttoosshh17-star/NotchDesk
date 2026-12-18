@@ -47,7 +47,7 @@ struct SettingsPanelView: View {
             Button("Delete everything", role: .destructive) { appState.deleteAllData() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Saved clips, shelf files and settings on this Mac will be deleted. This cannot be undone.")
+            Text("Saved clipboard text, shelf files and settings on this Mac will be deleted. This cannot be undone.")
         }
     }
 
@@ -95,19 +95,19 @@ struct SettingsPanelView: View {
     }
 
     private var clips: some View {
-        section("Saved clips") {
-            picker("Clicking a clip", selection: $settings.clipClickAction,
+        section("Clipboard") {
+            picker("Clicking saved text", selection: $settings.clipClickAction,
                    options: [("copy", "Copies it"), ("paste", "Pastes into previous app")])
             toggle("Close panel after copying", $settings.collapseAfterCopy)
             picker("Keep at most", selection: $settings.clipMaxItems,
-                   options: [(50, "50 clips"), (200, "200 clips"), (500, "500 clips")])
+                   options: [(50, "50 texts"), (200, "200 texts"), (500, "500 texts")])
             HStack {
                 Text(appState.clips.storageDescription)
                     .foregroundStyle(DesignTokens.secondaryText)
                 Spacer()
                 Button("Clear unpinned") { appState.clips.clearUnpinned() }
             }
-            note("Clips are saved only when you press Save or \(settings.saveClipShortcut.description). NotchDesk never watches your clipboard.")
+            note("Text is saved only when you type or paste it into the Clipboard tab and press Save (\(settings.saveClipShortcut.description) opens the input). NotchDesk never watches your clipboard.")
         }
     }
 

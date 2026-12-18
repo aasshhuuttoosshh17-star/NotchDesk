@@ -3,7 +3,7 @@ import Carbon
 import NotchDeskCore
 
 /// Global hotkeys via Carbon RegisterEventHotKey: open/close the panel,
-/// save the current clipboard as a clip, Spotify play/pause.
+/// open the Clipboard tab's save-text input, Spotify play/pause.
 /// Registration failures are recorded, never silent.
 final class HotkeyManager: @unchecked Sendable {
     private let appState: AppState
@@ -19,7 +19,7 @@ final class HotkeyManager: @unchecked Sendable {
         var title: String {
             switch self {
             case .toggleNotch: return "Open / close NotchDesk"
-            case .saveClip: return "Save current clipboard"
+            case .saveClip: return "Save new text (Clipboard)"
             case .playPause: return "Spotify play / pause"
             }
         }
@@ -80,8 +80,7 @@ final class HotkeyManager: @unchecked Sendable {
         case .toggleNotch:
             appState.togglePanel()
         case .saveClip:
-            appState.clips.saveCurrentClipboard()
-            appState.open(tab: .clips)
+            appState.openClipboardEditor()
         case .playPause:
             appState.media.togglePlayPause()
         }

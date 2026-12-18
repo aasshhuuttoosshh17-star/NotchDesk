@@ -25,7 +25,7 @@ enum DesignTokens {
     /// (header 49 + time/music row 150 + lyrics 70 + spacing and
     /// padding 36 = 305), which is both the minimum and the
     /// maximum. Shorter tabs flex/centre to fill it; longer tabs
-    /// (Stats, Settings, long Clips/Shelf lists) scroll inside it.
+    /// (Stats, Settings, long Clipboard/Shelf lists) scroll inside it.
     /// Tab switches never resize the window. Width comes from
     /// Settings but is clamped so an old wide setting cannot balloon it.
     static let panelHeight: CGFloat = 305

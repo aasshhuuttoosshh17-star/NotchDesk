@@ -51,7 +51,7 @@ final class MenuBarShell: NSObject, @unchecked Sendable {
         let open = NSMenuItem(title: "Show / Hide NotchDesk", action: #selector(togglePanel), keyEquivalent: "")
         open.target = self
         menu.addItem(open)
-        let save = NSMenuItem(title: "Save Current Clipboard", action: #selector(saveClip), keyEquivalent: "")
+        let save = NSMenuItem(title: "Save New Text…", action: #selector(saveClip), keyEquivalent: "")
         save.target = self
         menu.addItem(save)
         let play = NSMenuItem(title: "Spotify Play / Pause", action: #selector(playPause), keyEquivalent: "")
@@ -70,8 +70,7 @@ final class MenuBarShell: NSObject, @unchecked Sendable {
 
     @objc private func togglePanel() { appState.togglePanel() }
     @objc private func saveClip() {
-        appState.clips.saveCurrentClipboard()
-        appState.open(tab: .clips)
+        appState.openClipboardEditor()
     }
     @objc private func playPause() { appState.media.togglePlayPause() }
     @objc private func openSettings() {

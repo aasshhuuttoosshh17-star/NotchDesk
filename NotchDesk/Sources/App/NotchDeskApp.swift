@@ -3,7 +3,7 @@ import Combine
 import ServiceManagement
 import SwiftUI
 
-/// NotchDesk: Spotify controls, a big clock, saved clips and detailed
+/// NotchDesk: Spotify controls, a big clock, a saved-text clipboard and detailed
 /// system stats in a dark panel hanging underneath the camera notch.
 /// Menu-bar / floating-panel app: no main window, no Dock icon.
 @main
@@ -29,7 +29,7 @@ enum PanelState: Equatable {
 
 enum PanelTab: String, CaseIterable {
     case home = "Home"
-    case clips = "Clips"
+    case clips = "Clipboard"
     case battery = "Battery"
     case shelf = "Shelf"
     case stats = "Stats"
@@ -94,6 +94,10 @@ final class AppState: ObservableObject, @unchecked Sendable {
         dragPinned = false
     }
     @Published var tab: PanelTab = .home
+    /// Set by the save-text hotkey / menu item: the Clipboard tab
+    /// consumes it (on appear, or immediately if already showing)
+    /// and opens its "Save new text" input focused.
+    @Published var clipboardEditorPending = false
     /// Fixed expanded size: height is always DesignTokens.panelHeight
     /// (305) for every tab, so switching tabs never resizes.
     @Published var expandedPanelSize = CGSize(width: 560,
@@ -220,6 +224,13 @@ final class AppState: ObservableObject, @unchecked Sendable {
     func open(tab: PanelTab) {
         self.tab = tab
         expandPanel()
+    }
+
+    /// Hotkey / menu entry to the Clipboard tab with the
+    /// "Save new text" input already open and focused.
+    func openClipboardEditor() {
+        clipboardEditorPending = true
+        open(tab: .clips)
     }
 
     // MARK: - Settings application

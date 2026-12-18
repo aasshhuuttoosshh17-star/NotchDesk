@@ -393,7 +393,7 @@ struct ExpandedView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 3) {
+        HStack(spacing: 2) {
             ForEach(PanelTab.allCases, id: \.self) { tab in
                 Button {
                     appState.tab = tab
@@ -404,7 +404,7 @@ struct ExpandedView: View {
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
                     }
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, 7)
                     .padding(.vertical, 6)
                     .background(Capsule().fill(appState.tab == tab
                                                ? Color.white.opacity(0.16)
@@ -414,7 +414,7 @@ struct ExpandedView: View {
                 }
                 .buttonStyle(.plain)
             }
-            Spacer()
+            Spacer(minLength: 4)
             Button {
                 appState.collapsePanel()
             } label: {
