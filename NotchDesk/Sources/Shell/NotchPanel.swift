@@ -36,7 +36,14 @@ final class NotchHostingView<Content: View>: NSHostingView<Content> {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let tracking { removeTrackingArea(tracking) }
+        // Add once. With .inVisibleRect the area follows the view's
+        // bounds automatically, so tearing it down and re-adding it
+        // on every layout pass (SwiftUI content updates ~1/s) only
+        // makes AppKit synthesise fresh mouseExited/mouseEntered
+        // pairs — with the cursor parked at the top of the screen
+        // that re-armed the exit-collapse over and over and the
+        // peek flickered open/closed.
+        guard tracking == nil else { return }
         let area = NSTrackingArea(rect: .zero,
                                   options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
                                   owner: self, userInfo: nil)
@@ -367,21 +374,62 @@ final class NotchPanel: NSPanel {
             // Leaving collapses the peek. The full panel stays until
             // outside-click / Esc / chevron, so typing isn't lost.
             guard state == .hover else { return }
-            let work = DispatchWorkItem { [weak self] in
-                guard let self, self.state == .hover else { return }
-                // Still hovering if the mouse is in the peek or up in
-                // the notch trigger zone above it.
-                var zone = self.frame.insetBy(dx: -6, dy: -6)
-                if let screen = self.targetScreen() {
-                    let geo = NotchGeometry.forScreen(screen)
-                    if geo.hasNotch { zone = zone.union(geo.notchRect) }
-                }
-                guard !zone.contains(NSEvent.mouseLocation) else { return }
+            scheduleHoverExitCheck(after: 0.28)
+        }
+    }
+
+    /// The region that counts as "still hovering" while the peek is
+    /// open: the peek frame plus the notch band above it (the peek
+    /// hangs below the notch, so a cursor parked in/at the notch —
+    /// including pinned to the very top edge of the screen, where
+    /// mouseLocation.y can equal the screen's maxY and NSRect
+    /// containment excludes the max edge — is outside the window
+    /// but must keep the peek open). Expanded a few points on
+    /// every side, past the top of the screen, so edges and
+    /// corners never fall outside.
+    private func hoverZone() -> NSRect {
+        var zone = frame
+        if let screen = targetScreen() {
+            let geo = NotchGeometry.forScreen(screen)
+            if geo.hasNotch {
+                zone = zone.union(geo.notchRect)
+            } else {
+                // No notch: include the menu-bar strip above the peek.
+                zone = zone.union(NSRect(x: frame.minX,
+                                         y: frame.maxY,
+                                         width: frame.width,
+                                         height: geo.menuBarHeight))
+            }
+        }
+        return zone.insetBy(dx: -8, dy: -8)
+    }
+
+    /// Collapse the peek only once the mouse is truly outside the
+    /// hover zone. If it is still inside when the grace expires
+    /// (e.g. parked in the notch band, which generates no further
+    /// tracking events), keep re-checking instead of either
+    /// collapsing under the cursor or never collapsing when it
+    /// later leaves from the notch band.
+    private func scheduleHoverExitCheck(after delay: TimeInterval) {
+        hoverWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.state == .hover,
+                  !self.appState.isCollapsing else { return }
+            // Ignore exits synthesised by the frame jump while the
+            // reveal is still running; re-check once it settles.
+            let revealRemaining = self.animatingUntil.timeIntervalSinceNow
+            if revealRemaining > 0 {
+                self.scheduleHoverExitCheck(after: revealRemaining + 0.05)
+                return
+            }
+            if self.hoverZone().contains(NSEvent.mouseLocation) {
+                self.scheduleHoverExitCheck(after: 0.25)
+            } else {
                 self.appState.collapsePanel()
             }
-            hoverWork = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.28, execute: work)
         }
+        hoverWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     // MARK: - Click outside / Esc
