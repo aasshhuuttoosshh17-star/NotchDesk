@@ -190,7 +190,7 @@ final class MediaService: ObservableObject, @unchecked Sendable {
             set pstate to (player state as string)
             if pstate is "stopped" then return pstate
             set trk to current track
-            return pstate & delim & my strOf(id of trk) & delim & my strOf(name of trk) & delim & my strOf(artist of trk) & delim & my strOf(album of trk) & delim & my strOf(duration of trk) & delim & my strOf(player position) & delim & my strOf(artwork url of trk) & delim & my strOf(sound volume) & delim & my strOf(shuffling) & delim & my strOf(repeating) & delim & my strOf(shuffling enabled) & delim & my strOf(repeating enabled)
+            return pstate & delim & my strOf(id of trk) & delim & my strOf(name of trk) & delim & my strOf(artist of trk) & delim & my strOf(album of trk) & delim & my strOf(duration of trk) & delim & my strOf(player position) & delim & my strOf(artwork url of trk) & delim & my strOf(sound volume) & delim & my strOf(shuffling) & delim & my strOf(repeating)
         end tell
         """
 
@@ -250,7 +250,7 @@ final class MediaService: ObservableObject, @unchecked Sendable {
             return
         }
         let parts = value.components(separatedBy: Self.separator)
-        guard parts.count >= 13 else { return }
+        guard parts.count >= 11 else { return }
         func num(_ s: String) -> Double {
             Double(s.replacingOccurrences(of: ",", with: ".")) ?? 0
         }
@@ -275,8 +275,8 @@ final class MediaService: ObservableObject, @unchecked Sendable {
             volume: Int(num(parts[8])),
             shuffling: parts[9] == "true",
             repeating: parts[10] == "true",
-            shuffleEnabled: parts[11] == "true",
-            repeatEnabled: parts[12] == "true")
+            shuffleEnabled: true,
+            repeatEnabled: true)
         let wasPlaying = track?.isPlaying
         track = newTrack
         status = .hasTrack
