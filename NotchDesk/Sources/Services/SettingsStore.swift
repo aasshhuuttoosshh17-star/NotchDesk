@@ -79,6 +79,18 @@ final class SettingsStore: ObservableObject, @unchecked Sendable {
         collapseAfterCopy = bool("nd.collapseAfterCopy", false)
         statsRefreshSeconds = min(max(int("nd.statsRefreshSeconds", 1), 1), 5)
         showPerCore = bool("nd.showPerCore", true)
+        // Validate against the known models: a hand-edited or
+        // stale raw value (a model Google retired, an older
+        // build's name) must fall back to the default rather
+        // than send an unknown model ID on every chat. Only
+        // the model choice lives here — the API key itself is
+        // in the Keychain, never in UserDefaults.
+        let storedStarviiModel = defaults.string(forKey: "nd.starviiModel")
+            ?? GeminiModel.default.rawValue
+        starviiModel = GeminiModel.allCases.map(\.rawValue)
+            .contains(storedStarviiModel)
+            ? storedStarviiModel : GeminiModel.default.rawValue
+        starviiPrivacyAcknowledged = bool("nd.starviiPrivacyAcknowledged", false)
         updateCheckAutomatically = bool("nd.updateCheckAutomatically", true)
         updateLastCheckAt = defaults.object(forKey: "nd.updateLastCheckAt") as? Date
         // Validate stored bindings at load, in order, against
@@ -157,6 +169,14 @@ final class SettingsStore: ObservableObject, @unchecked Sendable {
     @Published var statsRefreshSeconds: Int { didSet { save() } }
     @Published var showPerCore: Bool { didSet { save() } }
 
+    // Starvii (the API key is NOT here — Keychain only)
+    /// Gemini model raw value; validated against GeminiModel
+    /// at load, so it always names a known model.
+    @Published var starviiModel: String { didSet { save() } }
+    /// True once the user has seen and accepted the Starvii
+    /// privacy warning (chats go to Google; free-tier use).
+    @Published var starviiPrivacyAcknowledged: Bool { didSet { save() } }
+
     // Updates (UpdateService reads/writes these)
     @Published var updateCheckAutomatically: Bool { didSet { save() } }
     var updateLastCheckAt: Date? { didSet { save() } }
@@ -191,6 +211,8 @@ final class SettingsStore: ObservableObject, @unchecked Sendable {
         d.set(collapseAfterCopy, forKey: "nd.collapseAfterCopy")
         d.set(statsRefreshSeconds, forKey: "nd.statsRefreshSeconds")
         d.set(showPerCore, forKey: "nd.showPerCore")
+        d.set(starviiModel, forKey: "nd.starviiModel")
+        d.set(starviiPrivacyAcknowledged, forKey: "nd.starviiPrivacyAcknowledged")
         d.set(updateCheckAutomatically, forKey: "nd.updateCheckAutomatically")
         d.set(updateLastCheckAt, forKey: "nd.updateLastCheckAt")
         d.set(toggleShortcut.encoded, forKey: "nd.toggleShortcut")
@@ -226,6 +248,12 @@ final class SettingsStore: ObservableObject, @unchecked Sendable {
         collapseAfterCopy = false
         statsRefreshSeconds = 1
         showPerCore = true
+        starviiModel = GeminiModel.default.rawValue
+        // Reset means defaults, so the privacy acknowledgement
+        // goes back to false and the warning shows again next
+        // time Starvii is opened. The API key is untouched —
+        // it lives in the Keychain, not in settings.
+        starviiPrivacyAcknowledged = false
         updateCheckAutomatically = true
         // The persisted last-check time is a setting too: a
         // reset that kept it left Settings showing a check the

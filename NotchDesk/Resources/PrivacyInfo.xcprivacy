@@ -24,16 +24,33 @@
 			</array>
 		</dict>
 	</array>
-	<!-- Collected data: none. NotchDesk has no account, no
-	     analytics and no server of its own. The only network
-	     traffic is weather (approximate coordinates to Open-Meteo
-	     and BigDataCloud), lyrics (track title/artist/album/
-	     duration to LRCLIB) and album artwork from Spotify's
-	     image CDN; updates are not configured yet, so the
-	     placeholder feed is never fetched. Nothing is used for
-	     tracking. -->
+	<!-- Collected data: only what Starvii sends, at the user's
+	     direction and with the user's own Gemini API key —
+	     chat text and attachments go to Google Gemini so it
+	     can answer. NotchDesk has no account, no analytics
+	     and no server of its own, and nothing is linked to
+	     the user's identity by NotchDesk or used for tracking.
+	     The other network traffic is weather (approximate
+	     coordinates to Open-Meteo and BigDataCloud), lyrics
+	     (track title/artist/album/duration to LRCLIB) and
+	     album artwork from Spotify's image CDN; updates are
+	     not configured yet, so the placeholder feed is never
+	     fetched. -->
 	<key>NSPrivacyCollectedDataTypes</key>
-	<array/>
+	<array>
+		<dict>
+			<key>NSPrivacyCollectedDataType</key>
+			<string>NSPrivacyCollectedDataTypeOtherUserContent</string>
+			<key>NSPrivacyCollectedDataTypeLinked</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypeTracking</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypePurposes</key>
+			<array>
+				<string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string>
+			</array>
+		</dict>
+	</array>
 	<key>NSPrivacyTracking</key>
 	<false/>
 	<key>NSPrivacyTrackingDomains</key>

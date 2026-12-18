@@ -379,9 +379,11 @@ struct SeekBar: View {
 struct ExpandedView: View {
     @ObservedObject var appState: AppState
     /// A file/image drag is over the expanded panel on a tab
-    /// other than Shelf: show the drop highlight. The Shelf tab
-    /// has its own onDrop + highlight and is excluded here, so
-    /// a drop is never handled twice.
+    /// other than Shelf or Starvii: show the drop highlight.
+    /// Both of those tabs have their own onDrop + highlight
+    /// (Shelf saves the file; Starvii attaches it to the
+    /// chat) and are excluded here, so a drop is never
+    /// handled twice.
     @State private var shelfDropTargeted = false
     // BEGIN BATCH B (drop-toast timing only)
     @State private var shelfToastIsFailure = false
@@ -395,6 +397,7 @@ struct ExpandedView: View {
             Group {
                 switch appState.tab {
                 case .home: HomeView(appState: appState)
+                case .starvii: StarviiView(appState: appState)
                 case .clips: ClipsView(appState: appState)
                 case .battery: BatteryView(appState: appState)
                 case .shelf: ShelfView(appState: appState)
@@ -407,15 +410,18 @@ struct ExpandedView: View {
             // scroll inside it. No per-tab resizing, ever.
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        // Drop-to-Shelf from any tab: dragging a file, screenshot
-        // or recording over the open panel (whatever category is
-        // showing) highlights the whole panel; dropping saves to
-        // the Shelf WITHOUT switching tabs, with a brief toast
-        // as confirmation. Dragging away clears the highlight.
-        // Only file/image drags target this — text drags still go
+        // Drop-to-Shelf from any tab except Shelf and Starvii:
+        // dragging a file, screenshot or recording over the
+        // open panel highlights the whole panel; dropping saves
+        // to the Shelf WITHOUT switching tabs, with a brief
+        // toast as confirmation. Dragging away clears the
+        // highlight. Starvii is excluded because dropping
+        // there attaches the file to the chat instead. Only
+        // file/image drags target this — text drags still go
         // to the Clipboard input, and controls never see the drag.
         .overlay {
-            if shelfDropTargeted, appState.tab != .shelf {
+            if shelfDropTargeted, appState.tab != .shelf,
+               appState.tab != .starvii {
                 shelfDropHighlight
             }
         }
@@ -429,9 +435,10 @@ struct ExpandedView: View {
         .panelBackground(appearance: appState.settings.appearance,
                          cornerRadius: DesignTokens.panelCornerRadius)
         .padding(1)
-        .modifier(ShelfDropModifier(enabled: appState.tab != .shelf,
-                                    isTargeted: $shelfDropTargeted,
-                                    perform: handleShelfDrop))
+        .modifier(ShelfDropModifier(
+            enabled: appState.tab != .shelf && appState.tab != .starvii,
+            isTargeted: $shelfDropTargeted,
+            perform: handleShelfDrop))
     }
 
     private var shelfDropHighlight: some View {
@@ -609,18 +616,37 @@ struct ExpandedView: View {
     // END BATCH B
 
     private var header: some View {
+        // Seven tabs must fit the 540pt minimum panel width:
+        // 538 of content, minus 20 header padding and the 30pt
+        // close button, leaves ~484 for the pills and their
+        // 2pt gaps. At 5.5pt horizontal pill padding the seven
+        // icon+label pills measure roughly 460–475 in total, so
+        // they fit with the spacer nearly closed; the old 7pt
+        // padding added 21pt and pushed the last tab into the
+        // close button. Labels never shrink (fixedSize), so
+        // padding is the only slack available.
         HStack(spacing: 2) {
             ForEach(PanelTab.allCases, id: \.self) { tab in
                 Button {
                     appState.tab = tab
                 } label: {
                     HStack(spacing: 4) {
-                        Image(systemName: tab.icon).font(.system(size: 10.5, weight: .semibold))
+                        // Starvii carries its own logo; every
+                        // other tab keeps its SF symbol.
+                        if tab == .starvii {
+                            Image("StarviiLogo")
+                                .resizable()
+                                .aspectRatio(contentMode: .fit)
+                                .frame(width: 14, height: 14)
+                        } else {
+                            Image(systemName: tab.icon)
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
                         Text(tab.rawValue).font(.system(size: 11.5, weight: .semibold))
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
                     }
-                    .padding(.horizontal, 7)
+                    .padding(.horizontal, 5.5)
                     .padding(.vertical, 6)
                     .background(Capsule().fill(appState.tab == tab
                                                ? Color.white.opacity(0.16)
@@ -649,9 +675,10 @@ struct ExpandedView: View {
 }
 
 /// Whole-panel file/image drop target, active on every expanded
-/// tab except Shelf (which has its own). Conditional attachment
-/// rather than a perform-time check, so the Shelf tab's drop is
-/// never double-handled or double-highlighted.
+/// tab except Shelf and Starvii (which have their own).
+/// Conditional attachment rather than a perform-time check, so
+/// those tabs' drops are never double-handled or
+/// double-highlighted.
 struct ShelfDropModifier: ViewModifier {
     var enabled: Bool
     @Binding var isTargeted: Bool

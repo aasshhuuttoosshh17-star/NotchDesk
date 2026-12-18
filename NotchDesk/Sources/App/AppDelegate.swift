@@ -41,6 +41,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        // Flush any unsaved Starvii chat state first, so a quit
+        // mid-conversation never loses the last exchange; then
+        // persist settings as before.
+        AppState.shared.starvii.persistNow()
         AppState.shared.settings.save()
     }
 

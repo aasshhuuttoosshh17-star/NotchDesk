@@ -41,6 +41,7 @@ struct SettingsPanelView: View {
                 clockWeather
                 spotifyLyrics
                 home
+                starvii
                 clipboard
                 shelf
                 stats
@@ -69,7 +70,7 @@ struct SettingsPanelView: View {
                 appState.modalPinned = false
             }
         } message: {
-            Text("Saved clipboard text, shelf files, cached weather and settings on this Mac will be deleted. This cannot be undone.")
+            Text("Saved clipboard text, shelf files, Starvii chats and attachments, cached weather and settings on this Mac will be deleted. Your Gemini API key stays in your Mac's Keychain — remove it in the Starvii section above if you want it gone too. This cannot be undone.")
         }
         .onChange(of: confirmDeleteAll) { _, presented in
             if !presented { appState.modalPinned = false }
@@ -254,6 +255,19 @@ struct SettingsPanelView: View {
         }
     }
 
+    private var starvii: some View {
+        // Tab order: Starvii sits between Home and Clipboard.
+        // Everything volatile (key state, chat storage) lives
+        // in the leaf row, which is the only part observing
+        // StarviiService — the whole Settings list must not
+        // re-render when a chat streams or saves.
+        section("Starvii", icon: "sparkles", logoAsset: "StarviiLogo") {
+            StarviiSettingsRow(appState: appState,
+                               settings: settings,
+                               starvii: appState.starvii)
+        }
+    }
+
     private var clipboard: some View {
         section("Clipboard", icon: "doc.on.clipboard.fill") {
             picker("cursorarrow.click.2", "Clicking saved text", selection: $settings.clipClickAction,
@@ -338,7 +352,7 @@ struct SettingsPanelView: View {
 
     private var privacy: some View {
         section("Privacy & data", icon: "lock.fill") {
-            note("Everything is stored only on this Mac. No account, no analytics, nothing uploaded. Album artwork comes from Spotify's image CDN; weather from Open-Meteo; lyrics from LRCLIB — each request contains only what's needed (approximate location, or song title/artist).")
+            note("No NotchDesk account, no analytics, no server of ours. Album artwork comes from Spotify's image CDN; weather from Open-Meteo; lyrics from LRCLIB — each request contains only what's needed (approximate location, or song title/artist). Starvii is the exception: the chats and attachments you send there go to Google Gemini, using your own API key — see the Starvii section for what that means on a free key. Everything else is stored only on this Mac.")
             HStack(spacing: 10) {
                 Button("Reset settings") { appState.resetSettings() }
                 Spacer()
@@ -418,13 +432,24 @@ struct SettingsPanelView: View {
 
     // MARK: Pieces
 
+    /// `logoAsset` swaps the SF-symbol header icon for a
+    /// bundled image (Starvii's logo, matching its tab);
+    /// `icon` remains the fallback for every other section.
     private func section<Content: View>(_ title: String, icon: String,
+                                        logoAsset: String? = nil,
                                         @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 7) {
-                Image(systemName: icon)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(DesignTokens.spotifyGreen)
+                if let logoAsset {
+                    Image(logoAsset)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .frame(width: 14, height: 14)
+                } else {
+                    Image(systemName: icon)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(DesignTokens.spotifyGreen)
+                }
                 Text(title.uppercased())
                     .font(.system(size: 10, weight: .semibold))
                     .tracking(0.6)
@@ -563,6 +588,248 @@ private struct ShelfStorageRow: View {
         .onDisappear {
             if confirmClear { appState.modalPinned = false }
         }
+    }
+}
+
+/// Starvii settings: API key, model, chat history, privacy.
+/// A leaf row observing StarviiService so key/chat publishes
+/// re-render only this section, never the whole Settings list
+/// (same reason as the other leaf rows — scroll smoothness).
+/// The key itself is handled only through KeychainStore: it is
+/// never written to SettingsStore/UserDefaults, and the field
+/// is cleared the moment it is saved (or the row goes away).
+private struct StarviiSettingsRow: View {
+    // Not observed: only used to modal-pin the panel while the
+    // clear-history confirmation alert is up.
+    let appState: AppState
+    @ObservedObject var settings: SettingsStore
+    @ObservedObject var starvii: StarviiService
+    @State private var keyInput = ""
+    @State private var replacingKey = false
+    @State private var maskedKey: String?
+    @State private var status: Status?
+    @State private var confirmClearChats = false
+    /// Bumped on every save/remove so a slow validation of a
+    /// key that has since been replaced or removed cannot
+    /// overwrite the newer status with a stale verdict.
+    @State private var validationGeneration = 0
+
+    private enum Status {
+        case checking
+        case works
+        case info(String)
+        case error(String)
+
+        var text: String {
+            switch self {
+            case .checking: return "Checking key…"
+            case .works: return "Key works ✓"
+            case .info(let message), .error(let message): return message
+            }
+        }
+
+        var color: Color {
+            switch self {
+            case .checking, .info: return DesignTokens.secondaryText
+            case .works: return .green
+            case .error: return .orange
+            }
+        }
+    }
+
+    private var trimmedKey: String {
+        keyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if starvii.hasKey, !replacingKey {
+                HStack(spacing: 10) {
+                    rowIcon("key.fill")
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Gemini API key")
+                            .foregroundStyle(.white)
+                        Text(maskedKey ?? "Saved in your Keychain")
+                            .font(.system(size: 12))
+                            .foregroundStyle(DesignTokens.secondaryText)
+                    }
+                    Spacer()
+                    Button("Replace") {
+                        status = nil
+                        replacingKey = true
+                    }
+                    Button("Remove key", role: .destructive) {
+                        removeKey()
+                    }
+                }
+            } else {
+                HStack(spacing: 10) {
+                    rowIcon("key.fill")
+                    SecureField("Paste your Gemini API key", text: $keyInput)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit { saveKey() }
+                    Button("Save") { saveKey() }
+                        .disabled(trimmedKey.isEmpty)
+                    if replacingKey {
+                        Button("Cancel") {
+                            keyInput = ""
+                            replacingKey = false
+                        }
+                    }
+                }
+            }
+            if let status {
+                Text(status.text)
+                    .font(.system(size: 12))
+                    .foregroundStyle(status.color)
+            }
+            if let keyURL = URL(string: "https://aistudio.google.com/apikey") {
+                Link("Get a free key (Google AI Studio)", destination: keyURL)
+                    .font(.system(size: 12))
+            }
+            divider
+            HStack(spacing: 10) {
+                rowIcon("sparkles")
+                Text("Model").foregroundStyle(.white)
+                Spacer()
+                Picker("Model", selection: $settings.starviiModel) {
+                    ForEach(GeminiModel.allCases) { model in
+                        Text(model.label).tag(model.rawValue)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 210)
+            }
+            divider
+            HStack(spacing: 10) {
+                rowIcon("internaldrive.fill")
+                Text(starvii.storageDescription)
+                    .foregroundStyle(DesignTokens.secondaryText)
+                Spacer()
+                Button("Clear all chats") {
+                    appState.modalPinned = true
+                    confirmClearChats = true
+                }
+            }
+            note("Chats and attachments you send in Starvii go to Google Gemini, using your API key. On a free key, Google may use what you send to improve its products and people may review it, so don't send anything sensitive on a free key. Your key is stored in your Mac's Keychain. Chats are stored unencrypted on this Mac.")
+        }
+        // Modal-pinned so clicks in the alert can't collapse
+        // the panel underneath it.
+        .alert("Clear all Starvii chats?", isPresented: $confirmClearChats) {
+            // Cancel is the safe default: Return and Esc both
+            // cancel; deleting takes a deliberate click.
+            Button("Cancel", role: .cancel) {
+                appState.modalPinned = false
+            }
+            .keyboardShortcut(.defaultAction)
+            Button("Delete", role: .destructive) {
+                starvii.clearAllChats()
+                appState.modalPinned = false
+            }
+        } message: {
+            Text("Every Starvii conversation and its attachments on this Mac will be deleted. Your Gemini API key stays in your Keychain. This cannot be undone.")
+        }
+        .onChange(of: confirmClearChats) { _, presented in
+            if !presented { appState.modalPinned = false }
+        }
+        .onAppear {
+            // Settings may be opened before the Starvii tab
+            // ever is: load history so the storage line is
+            // honest, and re-read the key state in case it
+            // changed outside this row.
+            starvii.loadIfNeeded()
+            starvii.refreshKeyState()
+            refreshMaskedKey()
+        }
+        .onChange(of: starvii.hasKey) { _, _ in
+            refreshMaskedKey()
+        }
+        .onDisappear {
+            if confirmClearChats { appState.modalPinned = false }
+            // A typed-but-unsaved key never lingers in the
+            // field after leaving Settings.
+            keyInput = ""
+        }
+    }
+
+    /// Cached in state rather than read in `body`: the masked
+    /// form comes from the Keychain, and re-reading it on
+    /// every render (each keystroke in the field re-renders
+    /// this row) would be wasteful.
+    private func refreshMaskedKey() {
+        maskedKey = starvii.hasKey ? KeychainStore.maskedDescription() : nil
+    }
+
+    private func saveKey() {
+        let key = trimmedKey
+        guard !key.isEmpty else { return }
+        do {
+            try KeychainStore.save(key: key)
+        } catch {
+            // The field keeps the key so the user can retry;
+            // nothing was stored.
+            status = .error(
+                "Couldn't save the key to your Keychain: \(error.localizedDescription)")
+            return
+        }
+        // Saved: the field is cleared immediately and the key
+        // now lives only in the Keychain (and, briefly, in
+        // this validation call). The key stays saved even if
+        // validation fails — the error says why, and Replace
+        // or Remove are right there.
+        keyInput = ""
+        replacingKey = false
+        starvii.refreshKeyState()
+        refreshMaskedKey()
+        validationGeneration += 1
+        let generation = validationGeneration
+        let model = settings.starviiModel
+        status = .checking
+        Task { @MainActor in
+            do {
+                try await GeminiClient().validateKey(key, model: model)
+                guard generation == validationGeneration else { return }
+                status = .works
+            } catch let error as GeminiError {
+                guard generation == validationGeneration else { return }
+                status = .error(error.userMessage)
+            } catch {
+                guard generation == validationGeneration else { return }
+                status = .error(error.localizedDescription)
+            }
+        }
+    }
+
+    private func removeKey() {
+        // Invalidate any in-flight validation first, so its
+        // verdict can't resurrect a "Key works" status for a
+        // key that no longer exists.
+        validationGeneration += 1
+        KeychainStore.delete()
+        keyInput = ""
+        replacingKey = false
+        starvii.refreshKeyState()
+        refreshMaskedKey()
+        status = .info("Key removed.")
+    }
+
+    private var divider: some View {
+        Rectangle()
+            .fill(Color(red: 0.17, green: 0.17, blue: 0.18))
+            .frame(height: 1)
+    }
+
+    private func rowIcon(_ name: String) -> some View {
+        Image(systemName: name)
+            .font(.system(size: 13))
+            .foregroundStyle(DesignTokens.secondaryText)
+            .frame(width: 20, alignment: .center)
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 12))
+            .foregroundStyle(DesignTokens.secondaryText)
     }
 }
 

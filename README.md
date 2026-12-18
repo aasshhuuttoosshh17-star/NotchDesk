@@ -6,13 +6,14 @@ Invisible until you need it: move your mouse to your MacBook's camera
 notch and a small dark panel appears underneath it, showing the time,
 date and weather on the left and Spotify on the right, with a
 down-arrow below. Click the arrow (or press ⌥Space) for the full
-panel: Home, Clipboard, Battery, Shelf, Stats and Settings. On a Mac
-without a notch, hover the top centre of the screen.
+panel: Home, Starvii, Clipboard, Battery, Shelf, Stats and Settings.
+On a Mac without a notch, hover the top centre of the screen.
 
 Free and open source, MIT licensed. No NotchDesk account, no sign-in,
 no analytics, no tracking, and no server of ours. A few features do
-talk to outside services — weather, lyrics and album artwork — and
-exactly what is sent is spelled out under [Privacy](#privacy) below.
+talk to outside services — Starvii AI chat (Google Gemini, with your
+own key), weather, lyrics and album artwork — and exactly what is
+sent is spelled out under [Privacy](#privacy) below.
 
 ## What's in it
 
@@ -30,15 +31,24 @@ exactly what is sent is spelled out under [Privacy](#privacy) below.
   Settings.
 - **Live synced lyrics** — on Home, below the seek bar, the current
   line highlights and scrolls in time with the song (via LRCLIB).
+- **Starvii AI chat** — ask questions and drop in images, files and
+  videos, with your conversation history kept on this Mac. It runs on
+  Google Gemini with your own API key (a free key from
+  [Google AI Studio](https://aistudio.google.com/apikey) works), so
+  there is no NotchDesk account and nothing goes through a server of
+  ours. Your key is stored in your Mac's Keychain. Read the
+  [Privacy](#privacy) note below before sending anything sensitive,
+  especially on a free key.
 - **Battery** — your MacBook plus the connected devices macOS
   reports a battery for (for example AirPods, headphones, mouse or
   keyboard), with percentages and charging state. If macOS doesn't
   report a device, NotchDesk can't show it.
 - **File shelf** — drop screenshots, screen recordings and files in,
   drag them straight onto the notch, or drop them onto the open panel
-  from any tab (they save to the Shelf without switching tabs); drag
-  them back out into any app later. Files are copied into
-  NotchDesk's own folder so they survive the originals moving.
+  from any tab except Starvii (they save to the Shelf without
+  switching tabs; on Starvii a drop attaches the file to the chat
+  instead); drag them back out into any app later. Files are copied
+  into NotchDesk's own folder so they survive the originals moving.
 - **Clipboard** — saved text you feed yourself. Nothing is captured
   automatically: press "Save new text" (or ⌥⇧V), type or paste
   whatever you want to keep, and it's there to reuse later. Pin and
@@ -50,8 +60,9 @@ exactly what is sent is spelled out under [Privacy](#privacy) below.
   temperature, disk used/available, and network download/upload rates
   with the active interface and IP address.
 - **Settings** — organised by feature: general, panel and hover,
-  clock and weather, Spotify and lyrics, Home launcher, Clipboard,
-  Shelf, Stats, rebindable hotkeys, updates, and privacy/data.
+  clock and weather, Spotify and lyrics, Home launcher, Starvii (API
+  key, model, chat history), Clipboard, Shelf, Stats, rebindable
+  hotkeys, updates, and privacy/data.
 
 Built for macOS 26 Tahoe, dark theme throughout.
 
@@ -65,6 +76,9 @@ newer version.
 - macOS 26 or later
 - Xcode 26 or later (Swift 6.2 or later), to build from source
 - Spotify (desktop app) for the music controls
+- Optional: a Google Gemini API key for Starvii chat (a free key from
+  [Google AI Studio](https://aistudio.google.com/apikey) works;
+  everything else works without one)
 
 ## Building
 
@@ -103,11 +117,27 @@ when you type or paste it in and press Save.
 
 Your data is stored **unencrypted on this Mac**: settings (including
 the cached weather city and reading) in UserDefaults, and saved
-clipboard text and shelf file copies in
-`~/Library/Application Support/NotchDesk/`. Anyone with access to
-your Mac account can read those files. The app is **not sandboxed**.
+clipboard text, shelf file copies and Starvii chats (including their
+attachments) in `~/Library/Application Support/NotchDesk/`. Anyone
+with access to your Mac account can read those files. The one
+exception is your Gemini API key, which is stored in your Mac's
+Keychain. The app is **not sandboxed**.
 
 These features do use the network, and this is all of it:
+
+- **Starvii AI chat** — when you send a message, the conversation and
+  any images, files or videos you attach are sent to Google Gemini,
+  using your own API key, so Gemini can answer. Your chats and
+  attachments are sent only when you press send (saving a key in
+  Settings also makes one small check request to Google to confirm
+  the key works), and nothing goes through a server of ours.
+  **On a free key, Google may use what you send to improve its
+  products, and people may review it — so don't send anything
+  sensitive on a free key.** Check Google's current Gemini API terms
+  for the key you use. Your chats stay on this Mac (unencrypted, as
+  above) until you clear them in Settings or delete all data;
+  deleting them here does not delete anything Google already
+  received.
 
 - **Weather** (hover peek) — your approximate location, with
   coordinates rounded to about 1 km, is sent to
@@ -126,7 +156,9 @@ These features do use the network, and this is all of it:
 Permissions are asked for only when a feature needs them: Automation
 (to control Spotify), Location (for the hover weather), and, if you
 choose paste-on-click for saved text, Accessibility. Settings can
-delete all local data.
+clear your Starvii chats, and delete all local data (chats and
+attachments included) — your Gemini API key stays in your Keychain
+unless you remove it in the Starvii section of Settings.
 
 ## Contributing
 

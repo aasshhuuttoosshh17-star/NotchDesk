@@ -3,8 +3,10 @@ import Combine
 import ServiceManagement
 import SwiftUI
 
-/// NotchDesk: Spotify controls, a big clock, a saved-text clipboard and detailed
-/// system stats in a dark panel hanging underneath the camera notch.
+/// NotchDesk: Spotify controls, a big clock, Starvii AI chat (Gemini,
+/// bring your own key), a saved-text clipboard, battery, a file shelf
+/// and detailed system stats in a dark panel hanging underneath the
+/// camera notch.
 /// Menu-bar / floating-panel app: no main window, no Dock icon.
 @main
 struct NotchDeskApp: App {
@@ -29,6 +31,7 @@ enum PanelState: Equatable {
 
 enum PanelTab: String, CaseIterable {
     case home = "Home"
+    case starvii = "Starvii"
     case clips = "Clipboard"
     case battery = "Battery"
     case shelf = "Shelf"
@@ -37,6 +40,10 @@ enum PanelTab: String, CaseIterable {
     var icon: String {
         switch self {
         case .home: return "house.fill"
+        // The header shows the Starvii logo asset instead of
+        // this symbol; the name stays as the fallback identity
+        // anywhere a plain SF symbol is needed.
+        case .starvii: return "star.fill"
         case .clips: return "doc.on.clipboard.fill"
         case .battery: return "battery.100percent"
         case .shelf: return "tray.full.fill"
@@ -57,6 +64,10 @@ final class AppState: ObservableObject, @unchecked Sendable {
     let weather = WeatherService()
     let shelf = FileShelfService()
     let lyrics = LyricsService()
+    /// Starvii chat state. Constructed eagerly like the other
+    /// services, but chat history loads lazily on first visit
+    /// to the tab (loadIfNeeded) so launch never pays for it.
+    let starvii = StarviiService()
     let updates: UpdateService
 
     weak var notchPanel: NotchPanel?
@@ -107,9 +118,16 @@ final class AppState: ObservableObject, @unchecked Sendable {
     /// Stats, lyrics only on Home, and the Spotify AppleScript
     /// poll runs at full rate only while music is on screen.
     /// Previously all three ran on every tab, hitching scrolling
-    /// in Stats/Settings even with a 5s stats interval.
+    /// in Stats/Settings even with a 5s stats interval. Starvii
+    /// history loads on first visit, and its key state is
+    /// re-read each time the tab opens so a key added/removed
+    /// in Settings is reflected without a relaunch.
     private func tabChanged() {
         guard panelState == .expanded else { return }
+        if tab == .starvii {
+            starvii.loadIfNeeded()
+            starvii.refreshKeyState()
+        }
         media.setPanelExpanded(true, musicVisible: tab == .home)
         if tab == .stats {
             metrics.start(refreshSeconds: settings.statsRefreshSeconds)
@@ -124,6 +142,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
     @Published var clipboardEditorPending = false
     /// Brief "Saved to Shelf" confirmation shown over the expanded
     /// panel after a file is dropped on any tab other than Shelf
+    /// or Starvii (Starvii attaches drops to the chat instead)
     /// (the drop saves without switching tabs, so this is the
     /// only feedback that it landed). Clears itself.
     @Published var shelfToast: String?
@@ -253,6 +272,13 @@ final class AppState: ObservableObject, @unchecked Sendable {
         panelState = .expanded
         notchPanel?.expand()
         if !alreadyShown { revealContent() }
+        // tabChanged is guarded on .expanded, so opening
+        // straight onto Starvii (hotkey/menu) never ran it;
+        // load/refresh here too — both are idempotent.
+        if tab == .starvii {
+            starvii.loadIfNeeded()
+            starvii.refreshKeyState()
+        }
         media.setPanelExpanded(true, musicVisible: tab == .home)
         if tab == .stats {
             metrics.start(refreshSeconds: settings.statsRefreshSeconds)
@@ -454,6 +480,11 @@ final class AppState: ObservableObject, @unchecked Sendable {
     func deleteAllData() {
         clips.deleteAll()
         shelf.clearAll()
+        // Starvii chats and attachments go; the Gemini API key
+        // deliberately stays in the Keychain — it is the user's
+        // credential, not app data, and Settings says so. It is
+        // removed only from the Starvii settings section.
+        starvii.deleteAllData()
         clipboardEditorPending = false
         shelfToast = nil
         settings.resetToDefaults()

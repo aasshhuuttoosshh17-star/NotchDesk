@@ -7,9 +7,10 @@ Collapsed, the app is invisible inside/under the camera notch — there
 is no visible pill. Hovering the notch (or the top centre of the
 screen on a Mac without one) shows a peek with the time, date and
 weather on the left and Spotify on the right; clicking the
-down-arrow expands the full panel with six tabs: Home, Clipboard,
-Battery, Shelf, Stats and Settings. Files dropped on the notch or
-onto the open panel from any tab go to the Shelf.
+down-arrow expands the full panel with seven tabs: Home, Starvii,
+Clipboard, Battery, Shelf, Stats and Settings. Files dropped on the
+notch or onto the open panel go to the Shelf, except on the Starvii
+tab, where a drop attaches the file to the chat.
 
 The panel is a borderless, non-activating `NSPanel` hosting SwiftUI
 views, hanging directly underneath the camera notch (geometry derived
@@ -27,7 +28,9 @@ without stealing focus from the frontmost app.
   surfaced in Settings).
 - **Services** (`NotchDesk/Sources/Services/`) — Spotify control
   (AppleScript, with the distributed playback notification as a
-  re-query hint) and synced lyrics (LRCLIB), weather (Open-Meteo,
+  re-query hint) and synced lyrics (LRCLIB), Starvii AI chat (Google
+  Gemini with the user's own API key, kept in the Keychain; history
+  loads lazily on first visit to the tab), weather (Open-Meteo,
   with BigDataCloud reverse geocoding for the city name), battery
   (the MacBook plus the devices macOS reports), saved clipboard text
   (manual-feed only: typed or pasted into the Clipboard tab), the
@@ -36,8 +39,8 @@ without stealing focus from the frontmost app.
   counters), settings (UserDefaults), and updates (Sparkle; not
   configured yet — the placeholder feed is never fetched).
 - **Views** (`NotchDesk/Sources/Views/`) — hover peek, Home (big
-  clock, weather, favourite-app launcher, Spotify, lyrics),
-  Clipboard, Battery, Shelf, Stats, Settings. Dark throughout.
+  clock, weather, favourite-app launcher, Spotify, lyrics), Starvii
+  chat, Clipboard, Battery, Shelf, Stats, Settings. Dark throughout.
 - **Core** (`NotchDeskCore/`) — pure logic with no AppKit: hotkey
   conflict checks and update-feed decisions. SwiftPM package; its
   tests need Swift 6.2+ (`cd NotchDeskCore && swift test`) and also
@@ -45,19 +48,28 @@ without stealing focus from the frontmost app.
 
 ## Storage
 
-All local, all unencrypted, and the app is not sandboxed. Settings in
-UserDefaults (`nd.*` keys), including the cached weather city and
-last reading. Saved clipboard text as JSON in
+All local, all unencrypted, and the app is not sandboxed — with one
+exception: the user's Gemini API key lives in the macOS Keychain,
+never in UserDefaults. Settings in UserDefaults (`nd.*` keys),
+including the cached weather city and last reading and the chosen
+Starvii model. Saved clipboard text as JSON in
 `~/Library/Application Support/NotchDesk/saved-clips.json`. Shelf
 files are copies in `~/Library/Application Support/NotchDesk/Shelf/`
 (with a `shelf.json` index), so they survive the originals moving.
-No database, no account, no server of ours.
+Starvii chats and their attachments are stored on this Mac too,
+unencrypted like the rest. Delete-all-data removes chats and
+attachments but leaves the Keychain key alone; the key is removed
+only from the Starvii section of Settings. No database, no account,
+no server of ours.
 
-Network traffic is only: weather (approximate coordinates, rounded
-to about 1 km, to Open-Meteo and BigDataCloud; declining Location
-means no weather), lyrics (track title/artist/album/duration to
-LRCLIB), and album artwork from Spotify's image CDN. Updates are not
-configured yet, so there is no update traffic.
+Network traffic is only: Starvii chat (the conversation and any
+attached images/files/videos to Google Gemini, with the user's own
+key, when the user sends a message), weather (approximate
+coordinates, rounded to about 1 km, to Open-Meteo and BigDataCloud;
+declining Location means no weather), lyrics (track
+title/artist/album/duration to LRCLIB), and album artwork from
+Spotify's image CDN. Updates are not configured yet, so there is no
+update traffic.
 
 ## Building
 
