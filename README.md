@@ -23,7 +23,9 @@ sent is spelled out under [Privacy](#privacy) below.
   control Spotify. You need the Spotify desktop app signed in to your
   own Spotify account — NotchDesk itself needs no account and no
   Premium subscription of its own (whether a track can play is up to
-  Spotify and your plan).
+  Spotify and your plan). The last song stays on screen after you
+  quit Spotify — pressing play reopens it and resumes (toggle in
+  Settings).
 - **A big clock** — large, glanceable time and date (12/24-hour),
   with the current weather (icon, temperature and city) underneath it
   in the hover peek, and one-click favourite-app icons on Home:

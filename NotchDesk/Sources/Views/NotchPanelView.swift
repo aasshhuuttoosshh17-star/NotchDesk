@@ -180,9 +180,13 @@ struct SpotifyNowPlayingView: View {
             // Keep the artwork fetch gate in sync with the
             // setting before the refresh-on-show query lands.
             media.setShowArtwork(appState.settings.showArtwork)
+            media.setKeepLastSong(appState.settings.keepLastSong)
         }
         .onChange(of: appState.settings.showArtwork) { _, enabled in
             media.setShowArtwork(enabled)
+        }
+        .onChange(of: appState.settings.keepLastSong) { _, enabled in
+            media.setKeepLastSong(enabled)
         }
         .onReceive(timer) { tick in
             // Only re-render while progress actually moves.
@@ -233,13 +237,27 @@ struct SpotifyNowPlayingView: View {
                         .font(.system(size: compact ? 13 : 15, weight: .semibold))
                         .foregroundStyle(.white)
                         .lineLimit(1)
-                    Text("Press play to start")
-                        .font(.system(size: 11))
-                        .foregroundStyle(DesignTokens.secondaryText)
+                    if let error = media.lastError {
+                        Text(error)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.orange)
+                            .lineLimit(2)
+                    } else {
+                        Text("Press play to start")
+                            .font(.system(size: 11))
+                            .foregroundStyle(DesignTokens.secondaryText)
+                    }
                 }
                 Spacer(minLength: 0)
-                transportButton("play.fill", size: compact ? 18 : 24) {
-                    media.togglePlayPause()
+                if media.isLaunchingSpotify {
+                    ProgressView()
+                        .controlSize(compact ? .small : .regular)
+                        .frame(width: compact ? 30 : 48,
+                               height: compact ? 34 : 44)
+                } else {
+                    transportButton("play.fill", size: compact ? 18 : 24) {
+                        media.togglePlayPause()
+                    }
                 }
             }
         }
@@ -257,11 +275,19 @@ struct SpotifyNowPlayingView: View {
                             .foregroundStyle(.white)
                             .lineLimit(1)
                             .truncationMode(.tail)
-                        Text(track.artist)
-                            .font(.system(size: compact ? 12.5 : 14, weight: .medium))
-                            .foregroundStyle(DesignTokens.secondaryText)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
+                        if media.isShowingLastTrack,
+                           let error = media.lastError {
+                            Text(error)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.orange)
+                                .lineLimit(2)
+                        } else {
+                            Text(track.artist)
+                                .font(.system(size: compact ? 12.5 : 14, weight: .medium))
+                                .foregroundStyle(DesignTokens.secondaryText)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
                         if !compact && !track.album.isEmpty {
                             Text(track.album)
                                 .font(.system(size: 12))
@@ -271,9 +297,16 @@ struct SpotifyNowPlayingView: View {
                     }
                     HStack(spacing: compact ? 10 : 16) {
                         transportButton("backward.fill", size: compact ? 17 : 20) { media.previous() }
-                        transportButton(track.isPlaying ? "pause.fill" : "play.fill",
-                                        size: compact ? 24 : 30) {
-                            media.togglePlayPause()
+                        if media.isLaunchingSpotify {
+                            ProgressView()
+                                .controlSize(compact ? .small : .regular)
+                                .frame(width: compact ? 30 : 48,
+                                       height: compact ? 34 : 44)
+                        } else {
+                            transportButton(track.isPlaying ? "pause.fill" : "play.fill",
+                                            size: compact ? 24 : 30) {
+                                media.togglePlayPause()
+                            }
                         }
                         transportButton("forward.fill", size: compact ? 17 : 20) { media.next() }
                     }
@@ -289,6 +322,10 @@ struct SpotifyNowPlayingView: View {
                             media.seek(to: target)
                             seeking = nil
                         })
+                // Frozen at the remembered position while
+                // Spotify is quit; play resumes from there.
+                .disabled(media.isShowingLastTrack)
+                .opacity(media.isShowingLastTrack ? 0.55 : 1)
                 Text(StatsFormat.trackTime(track.durationSeconds))
             }
             .font(.system(size: 10, design: .rounded))

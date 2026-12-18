@@ -72,6 +72,7 @@ final class SettingsStore: ObservableObject, @unchecked Sendable {
             launcherApps = LauncherApp.defaults
         }
         spotifyPollSeconds = min(max(int("nd.spotifyPollSeconds", 1), 1), 5)
+        keepLastSong = bool("nd.keepLastSong", true)
         let storedClipClickAction = defaults.string(forKey: "nd.clipClickAction") ?? "copy"
         clipClickAction = ["copy", "paste"].contains(storedClipClickAction)
             ? storedClipClickAction : "copy"
@@ -158,6 +159,8 @@ final class SettingsStore: ObservableObject, @unchecked Sendable {
     // Spotify
     @Published var showArtwork: Bool { didSet { save() } }
     @Published var spotifyPollSeconds: Int { didSet { save() } }
+    /// Keep the last song on screen after Spotify quits.
+    @Published var keepLastSong: Bool { didSet { save() } }
 
     // Saved clips
     /// "copy" or "paste".
@@ -206,6 +209,7 @@ final class SettingsStore: ObservableObject, @unchecked Sendable {
             d.set(data, forKey: "nd.launcherApps")
         }
         d.set(spotifyPollSeconds, forKey: "nd.spotifyPollSeconds")
+        d.set(keepLastSong, forKey: "nd.keepLastSong")
         d.set(clipClickAction, forKey: "nd.clipClickAction")
         d.set(clipMaxItems, forKey: "nd.clipMaxItems")
         d.set(collapseAfterCopy, forKey: "nd.collapseAfterCopy")
@@ -243,6 +247,7 @@ final class SettingsStore: ObservableObject, @unchecked Sendable {
         showLauncher = true
         launcherApps = LauncherApp.defaults
         spotifyPollSeconds = 1
+        keepLastSong = true
         clipClickAction = "copy"
         clipMaxItems = 200
         collapseAfterCopy = false

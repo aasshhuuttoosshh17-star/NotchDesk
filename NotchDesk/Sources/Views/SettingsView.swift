@@ -70,7 +70,7 @@ struct SettingsPanelView: View {
                 appState.modalPinned = false
             }
         } message: {
-            Text("Saved clipboard text, shelf files, Starvii chats and attachments, cached weather and settings on this Mac will be deleted. Your Gemini API key stays in your Mac's Keychain — remove it in the Starvii section above if you want it gone too. This cannot be undone.")
+            Text("Saved clipboard text, shelf files, Starvii chats and attachments, cached weather, the remembered last song and settings on this Mac will be deleted. Your Gemini API key stays in your Mac's Keychain — remove it in the Starvii section above if you want it gone too. This cannot be undone.")
         }
         .onChange(of: confirmDeleteAll) { _, presented in
             if !presented { appState.modalPinned = false }
@@ -133,11 +133,13 @@ struct SettingsPanelView: View {
             divider
             toggle("text.quote", "Show live lyrics on Home", $settings.showLyrics)
             divider
+            toggle("music.note.list", "Keep last song visible", $settings.keepLastSong)
+            divider
             picker("arrow.clockwise", "Refresh interval", selection: $settings.spotifyPollSeconds,
                    options: [(1, "Every second"), (2, "Every 2 seconds"), (5, "Every 5 seconds")])
             divider
             SpotifyPermissionRow(media: appState.media)
-            note("NotchDesk controls Spotify locally with Apple Events. No Spotify account, no network, no Premium needed. Lyrics come from LRCLIB.")
+            note("NotchDesk controls Spotify locally with Apple Events. No Spotify account, no network, no Premium needed. Lyrics come from LRCLIB. The last song is remembered on this Mac so it stays on screen after Spotify quits; pressing play reopens Spotify.")
         }
     }
 

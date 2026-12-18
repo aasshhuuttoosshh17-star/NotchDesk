@@ -492,6 +492,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         updates.resetLastCheck()
         weather.clearAll()
         lyrics.clearCache()
+        media.clearLastTrack()
         // Artwork/lyrics/weather responses cached by URLSession.
         URLCache.shared.removeAllCachedResponses()
         lyrics.setActive(false)
