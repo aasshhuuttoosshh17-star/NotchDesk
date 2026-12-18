@@ -48,6 +48,7 @@ struct ClipsView: View {
             .background(Capsule().fill(Color.white.opacity(0.07)))
             if tab == .save {
                 HStack(spacing: 10) {
+                    Spacer()
                     Button {
                         clips.saveCurrentClipboard()
                     } label: {
@@ -67,8 +68,18 @@ struct ClipsView: View {
                     TextField("Type or paste a new clip…", text: $newText)
                         .textFieldStyle(.roundedBorder)
                         .onSubmit(addTyped)
-                    Button("Add", action: addTyped)
-                        .disabled(newText.trimmingCharacters(in: .whitespaces).isEmpty)
+                    Button(action: addTyped) {
+                        Label("Add clip", systemImage: "plus.circle.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(Capsule().fill(DesignTokens.spotifyGreen.opacity(0.9)))
+                            .foregroundStyle(.black)
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(newText.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .opacity(newText.trimmingCharacters(in: .whitespaces).isEmpty ? 0.45 : 1)
                 }
             }
             if let message = clips.lastMessage {
