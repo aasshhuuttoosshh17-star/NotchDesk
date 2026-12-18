@@ -60,6 +60,8 @@ final class SystemMetricsService: ObservableObject, @unchecked Sendable {
     private var lastNetworkCounters: [String: (received: UInt32, sent: UInt32)]?
     private var lastNetworkSampleAt: Date?
     private var tick = 0
+    private var cachedPrimary: (name: String?, ip: String?) = (nil, nil)
+    private let queue = DispatchQueue(label: "notchdesk.metrics", qos: .utility)
 
     func start(refreshSeconds: Int = 1) {
         stop()
@@ -72,6 +74,11 @@ final class SystemMetricsService: ObservableObject, @unchecked Sendable {
     func stop() { timer?.invalidate(); timer = nil }
 
     func refresh() {
+        // Sample off the main thread; only the publish hops back.
+        queue.async { [weak self] in self?.sample() }
+    }
+
+    private func sample() {
         tick += 1
         var m = metrics
         let now = Date()
@@ -102,9 +109,13 @@ final class SystemMetricsService: ObservableObject, @unchecked Sendable {
         let net = networkRates(now: now)
         m.networkDownKBps = net?.down
         m.networkUpKBps = net?.up
-        let primary = primaryInterface()
-        m.networkInterface = primary.name
-        m.networkIP = primary.ip
+        // Primary interface/IP rarely change; SCDynamicStore + getifaddrs
+        // every second was wasted work. Refresh every ~15 ticks.
+        if tick == 1 || tick % 15 == 0 {
+            cachedPrimary = primaryInterface()
+        }
+        m.networkInterface = cachedPrimary.name
+        m.networkIP = cachedPrimary.ip
 
         DispatchQueue.main.async { self.metrics = m }
     }

@@ -4,15 +4,10 @@ import SwiftUI
 /// Root view: invisible collapsed trigger, hover peek, or expanded
 /// panel. Dark throughout.
 struct NotchPanelView: View {
+    // Only appState: observing media/settings here re-rendered the
+    // whole panel on every Spotify poll. Child views observe what
+    // they actually display.
     @ObservedObject var appState: AppState
-    @ObservedObject var settings: SettingsStore
-    @ObservedObject var media: MediaService
-
-    init(appState: AppState) {
-        self.appState = appState
-        self.settings = appState.settings
-        self.media = appState.media
-    }
 
     var body: some View {
         Group {
@@ -48,12 +43,6 @@ struct PillView: View {
 /// down-arrow (or hotkey/menu).
 struct HoverView: View {
     @ObservedObject var appState: AppState
-    @ObservedObject var media: MediaService
-
-    init(appState: AppState) {
-        self.appState = appState
-        self.media = appState.media
-    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -81,7 +70,8 @@ struct HoverView: View {
         .panelBackground(appearance: appState.settings.appearance,
                          cornerRadius: DesignTokens.panelCornerRadius)
         .padding(1)
-        .onAppear { media.refresh() }
+        // No onAppear refresh: showHover/expand already refresh once.
+        // (Two extra AppleScript runs per hover hitched the animation.)
     }
 }
 
@@ -119,7 +109,13 @@ struct TimeSideView: View {
             }
         }
         .frame(width: compact ? 138 : 168, alignment: .leading)
-        .onReceive(timer) { now = $0 }
+        .onReceive(timer) { tick in
+            // Display has no seconds: re-render only when the minute flips.
+            if Calendar.current.component(.minute, from: tick)
+                != Calendar.current.component(.minute, from: now) {
+                now = tick
+            }
+        }
     }
 }
 
@@ -150,8 +146,12 @@ struct SpotifyNowPlayingView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .onReceive(timer) { now = $0 }
-        .onAppear { media.refresh() }
+        .onReceive(timer) { tick in
+            // Only re-render while progress actually moves.
+            if media.track?.isPlaying == true || seeking != nil {
+                now = tick
+            }
+        }
     }
 
     @ViewBuilder
@@ -496,6 +496,37 @@ struct FittingScroll<Content: View>: View {
 // MARK: - Clock formatting
 
 enum ClockFormat {
+    // Formatters are expensive to allocate; create once, reuse forever.
+    // (Previously 2-3 fresh DateFormatters per clock tick.)
+    private static let time12: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "h:mm"
+        return f
+    }()
+    private static let time24: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "HH:mm"
+        return f
+    }()
+    private static let amPmFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "a"
+        return f
+    }()
+    private static let shortDateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "EEE d MMM"
+        return f
+    }()
+    private static let dateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "EEE, d MMMM yyyy"
+        return f
+    }()
+
     static func uses24Hour(settings: SettingsStore) -> Bool {
         switch settings.clockFormat {
         case "24": return true
@@ -508,33 +539,21 @@ enum ClockFormat {
     }
 
     static func time(_ date: Date, settings: SettingsStore, compact: Bool = false) -> String {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        if uses24Hour(settings: settings) {
-            f.dateFormat = compact ? "HH:mm" : "HH:mm"
-        } else {
-            f.dateFormat = "h:mm"
-        }
-        return f.string(from: date)
+        uses24Hour(settings: settings)
+            ? time24.string(from: date)
+            : time12.string(from: date)
     }
 
     static func amPm(_ date: Date, settings: SettingsStore) -> String? {
         guard !uses24Hour(settings: settings) else { return nil }
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = "a"
-        return f.string(from: date)
+        return amPmFormatter.string(from: date)
     }
 
     static func shortDate(_ date: Date) -> String {
-        let f = DateFormatter()
-        f.dateFormat = "EEE d MMM"
-        return f.string(from: date)
+        shortDateFormatter.string(from: date)
     }
 
     static func date(_ date: Date) -> String {
-        let f = DateFormatter()
-        f.dateFormat = "EEE, d MMMM yyyy"
-        return f.string(from: date)
+        dateFormatter.string(from: date)
     }
 }

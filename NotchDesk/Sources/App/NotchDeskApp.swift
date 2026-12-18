@@ -144,6 +144,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         panelState = .collapsed
         notchPanel?.collapse()
         media.setPanelExpanded(false)
+        metrics.stop()
     }
 
     func togglePanel() {

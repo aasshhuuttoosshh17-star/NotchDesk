@@ -58,6 +58,12 @@ final class MediaService: ObservableObject, @unchecked Sendable {
     private var artworkFetchingKey: String?
     private var debounceWork: DispatchWorkItem?
     private var emptyRetryDoneFor: String?
+    /// Compiled once and reused: NSAppleScript(source:) recompiles the
+    /// script on every call, which was a main-thread hitch every poll.
+    private var compiledQuery: NSAppleScript?
+    private var compiledQueryByID: NSAppleScript?
+    private var compiledCommands: [String: NSAppleScript] = [:]
+    private var volumeWork: DispatchWorkItem?
 
     private static let bundleID = "com.spotify.client"
     private static let separator = "\u{1F}"
@@ -157,9 +163,12 @@ final class MediaService: ObservableObject, @unchecked Sendable {
         if panelExpanded {
             interval = TimeInterval(pollSeconds)
         } else if track?.isPlaying == true {
-            interval = 2
-        } else {
+            // Invisible: the distributed notification covers track
+            // changes instantly; this is only a slow safety net so
+            // AppleScript never hitches the main thread while hidden.
             interval = 5
+        } else {
+            interval = 10
         }
         pollTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             self?.refresh()
@@ -208,15 +217,19 @@ final class MediaService: ObservableObject, @unchecked Sendable {
         // "Spotify isn't installed" while Spotify was playing.)
         querying = true
         defer { querying = false }
+        if compiledQuery == nil {
+            compiledQuery = NSAppleScript(source: Self.queryScript)
+        }
         var error: NSDictionary?
-        var result = NSAppleScript(source: Self.queryScript)?
-            .executeAndReturnError(&error)
+        var result = compiledQuery?.executeAndReturnError(&error)
         if error != nil, spotifyRunning {
             // Name addressing failed while Spotify is plainly running:
             // retry addressed by bundle ID before believing the error.
+            if compiledQueryByID == nil {
+                compiledQueryByID = NSAppleScript(source: Self.queryScriptByID)
+            }
             var retryError: NSDictionary?
-            let retry = NSAppleScript(source: Self.queryScriptByID)?
-                .executeAndReturnError(&retryError)
+            let retry = compiledQueryByID?.executeAndReturnError(&retryError)
             if retryError == nil {
                 result = retry
                 error = nil
@@ -278,9 +291,24 @@ final class MediaService: ObservableObject, @unchecked Sendable {
             shuffleEnabled: true,
             repeatEnabled: true)
         let wasPlaying = track?.isPlaying
-        track = newTrack
-        status = .hasTrack
-        lastError = nil
+        // Publish only on a real change. Re-publishing an identical
+        // track every poll re-rendered the whole panel each second;
+        // progress between polls is interpolated in the view.
+        if let old = track,
+           old.id == newTrack.id, old.title == newTrack.title,
+           old.artist == newTrack.artist, old.album == newTrack.album,
+           old.isPlaying == newTrack.isPlaying,
+           old.volume == newTrack.volume,
+           old.shuffling == newTrack.shuffling,
+           old.repeating == newTrack.repeating,
+           abs(MediaService.interpolatedPosition(of: old, now: Date())
+               - newTrack.positionSeconds) < 1.5 {
+            // Keep the old sampledAt anchor; interpolation stays true.
+        } else {
+            track = newTrack
+        }
+        if status != .hasTrack { status = .hasTrack }
+        if lastError != nil { lastError = nil }
         loadArtwork(for: newTrack)
         if wasPlaying != newTrack.isPlaying { restartTimer() }
     }
@@ -368,7 +396,13 @@ final class MediaService: ObservableObject, @unchecked Sendable {
                 tell application id "com.spotify.client" to \(body)
             end if
             """
-        guard let script = NSAppleScript(source: source) else { return }
+        let script: NSAppleScript
+        if let cached = compiledCommands[body] {
+            script = cached
+        } else if let fresh = NSAppleScript(source: source) {
+            compiledCommands[body] = fresh
+            script = fresh
+        } else { return }
         var error: NSDictionary?
         _ = script.executeAndReturnError(&error)
         if let error {
@@ -422,9 +456,16 @@ final class MediaService: ObservableObject, @unchecked Sendable {
 
     func setVolume(_ volume: Int) {
         let clamped = min(100, max(0, volume))
-        if var t = track { t.volume = clamped; track = t }
-        command("set sound volume to \(clamped)",
-                failure: "Couldn't change Spotify's volume.")
+        if var t = track, t.volume != clamped { t.volume = clamped; track = t }
+        // Slider drags fire continuously; sending AppleScript per tick
+        // froze the panel. Coalesce to one command per pause.
+        volumeWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.command("set sound volume to \(clamped)",
+                          failure: "Couldn't change Spotify's volume.")
+        }
+        volumeWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
     }
 
     func toggleShuffle() {
@@ -469,10 +510,21 @@ final class MediaService: ObservableObject, @unchecked Sendable {
         }
         artworkFetchingKey = key
         URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
+            // Decode + downscale off the main thread (display size is
+            // at most 96pt, so 192px is retina-sharp and cheap to draw).
+            var image: NSImage?
+            if let data, let full = NSImage(data: data) {
+                let side: CGFloat = 192
+                let thumb = NSImage(size: NSSize(width: side, height: side))
+                thumb.lockFocus()
+                full.draw(in: NSRect(x: 0, y: 0, width: side, height: side))
+                thumb.unlockFocus()
+                image = thumb
+            }
             DispatchQueue.main.async {
                 guard let self, self.artworkFetchingKey == key else { return }
                 self.artworkFetchingKey = nil
-                if let data, let image = NSImage(data: data) {
+                if let image {
                     self.artworkKey = key
                     self.artwork = image
                 }

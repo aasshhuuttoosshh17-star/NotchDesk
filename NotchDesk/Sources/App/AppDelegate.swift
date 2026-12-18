@@ -23,7 +23,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state.refreshHotkeyConflicts()
 
         state.media.start(pollSeconds: state.settings.spotifyPollSeconds)
-        state.metrics.start(refreshSeconds: max(2, state.settings.statsRefreshSeconds))
+        // Stats sampling starts only when the panel expands (see
+        // AppState.expandPanel) and stops on collapse — no background
+        // sampling while the app sits invisible in the notch.
         state.updates.startAutomaticChecks()
         menuBar?.setVisible(state.settings.showInMenuBar)
         panel.showCollapsed()
