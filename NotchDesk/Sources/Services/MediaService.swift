@@ -176,21 +176,21 @@ final class MediaService: ObservableObject, @unchecked Sendable {
     // MARK: - Query
 
     private static let queryScript = """
-        on s(x)
+        on strOf(theValue)
             try
-                if x is missing value then return ""
-                return x as string
+                if theValue is missing value then return ""
+                return theValue as string
             on error
                 return ""
             end try
-        end s
+        end strOf
         if application "Spotify" is not running then return "notrunning"
         tell application "Spotify"
-            set d to (character id 31)
-            set st to (player state as string)
-            if st is "stopped" then return st
-            set t to current track
-            return st & d & my s(id of t) & d & my s(name of t) & d & my s(artist of t) & d & my s(album of t) & d & my s(duration of t) & d & my s(player position) & d & my s(artwork url of t) & d & my s(sound volume) & d & my s(shuffling) & d & my s(repeating) & d & my s(shuffling enabled) & d & my s(repeating enabled)
+            set delim to (character id 31)
+            set pstate to (player state as string)
+            if pstate is "stopped" then return pstate
+            set trk to current track
+            return pstate & delim & my strOf(id of trk) & delim & my strOf(name of trk) & delim & my strOf(artist of trk) & delim & my strOf(album of trk) & delim & my strOf(duration of trk) & delim & my strOf(player position) & delim & my strOf(artwork url of trk) & delim & my strOf(sound volume) & delim & my strOf(shuffling) & delim & my strOf(repeating) & delim & my strOf(shuffling enabled) & delim & my strOf(repeating enabled)
         end tell
         """
 
