@@ -176,6 +176,14 @@ struct SpotifyNowPlayingView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .onAppear {
+            // Keep the artwork fetch gate in sync with the
+            // setting before the refresh-on-show query lands.
+            media.setShowArtwork(appState.settings.showArtwork)
+        }
+        .onChange(of: appState.settings.showArtwork) { _, enabled in
+            media.setShowArtwork(enabled)
+        }
         .onReceive(timer) { tick in
             // Only re-render while progress actually moves.
             if media.track?.isPlaying == true || seeking != nil {
@@ -330,7 +338,10 @@ struct SeekBar: View {
 
     var body: some View {
         GeometryReader { geo in
-            let fraction = min(max(position / duration, 0), 1)
+            let safeDuration = duration.isFinite && duration > 0
+                ? duration : 1
+            let safePosition = position.isFinite ? position : 0
+            let fraction = min(max(safePosition / safeDuration, 0), 1)
             ZStack(alignment: .leading) {
                 Capsule().fill(Color.white.opacity(0.18))
                 Capsule().fill(DesignTokens.spotifyGreen)
@@ -355,8 +366,11 @@ struct SeekBar: View {
     }
 
     private func clamped(_ x: CGFloat, width: CGFloat) -> Double {
-        guard width > 0 else { return 0 }
-        return min(max(Double(x / width) * duration, 0), duration)
+        guard width > 0, x.isFinite,
+              duration.isFinite, duration > 0 else { return 0 }
+        let target = Double(x / width) * duration
+        guard target.isFinite else { return 0 }
+        return min(max(target, 0), duration)
     }
 }
 
@@ -369,6 +383,10 @@ struct ExpandedView: View {
     /// has its own onDrop + highlight and is excluded here, so
     /// a drop is never handled twice.
     @State private var shelfDropTargeted = false
+    // BEGIN BATCH B (drop-toast timing only)
+    @State private var shelfToastIsFailure = false
+    @State private var shelfToastClearWork: DispatchWorkItem?
+    // END BATCH B
 
     var body: some View {
         VStack(spacing: 0) {
@@ -441,9 +459,15 @@ struct ExpandedView: View {
     private var shelfToastView: some View {
         if let toast = appState.shelfToast {
             HStack(spacing: 7) {
-                Image(systemName: "checkmark.circle.fill")
+                // BEGIN BATCH B (drop-toast timing only)
+                Image(systemName: shelfToastIsFailure
+                      ? "exclamationmark.circle.fill"
+                      : "checkmark.circle.fill")
                     .font(.system(size: 14))
-                    .foregroundStyle(DesignTokens.spotifyGreen)
+                    .foregroundStyle(shelfToastIsFailure
+                                     ? Color.orange
+                                     : DesignTokens.spotifyGreen)
+                // END BATCH B
                 Text(toast)
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(.white)
@@ -459,10 +483,13 @@ struct ExpandedView: View {
         }
     }
 
+    // BEGIN BATCH B (drop-toast timing only)
     /// Drop on a non-Shelf tab: load every file/image, save to
-    /// the Shelf, stay on the current tab, confirm with the
-    /// toast. Folders and non-file content are ignored; if
-    /// nothing savable was dropped, no toast lies about it.
+    /// the Shelf, stay on the current tab. The toast appears
+    /// only after the service reports the real added/failed
+    /// counts — never optimistically at drop time, and
+    /// failures (folders, unreadable providers, copy errors)
+    /// are shown as failures, not hidden.
     private func handleShelfDrop(_ providers: [NSItemProvider]) -> Bool {
         let fileProviders = providers.filter {
             $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
@@ -481,21 +508,28 @@ struct ExpandedView: View {
         final class Collector: @unchecked Sendable {
             var urls: [URL] = []
             var images: [Data] = []
+            var failures = 0
         }
         let collected = Collector()
         for provider in fileProviders {
             group.enter()
             provider.loadItem(
                 forTypeIdentifier: UTType.fileURL.identifier,
-                options: nil) { data, _ in
+                options: nil) { data, error in
                 var url: URL?
-                if let data = data as? Data {
-                    url = URL(dataRepresentation: data, relativeTo: nil)
-                } else if let direct = data as? URL {
-                    url = direct
+                if error == nil {
+                    if let data = data as? Data {
+                        url = URL(dataRepresentation: data, relativeTo: nil)
+                    } else if let direct = data as? URL {
+                        url = direct
+                    }
                 }
                 DispatchQueue.main.async {
-                    if let url, url.isFileURL { collected.urls.append(url) }
+                    if let url, url.isFileURL {
+                        collected.urls.append(url)
+                    } else {
+                        collected.failures += 1
+                    }
                     group.leave()
                 }
             }
@@ -503,31 +537,76 @@ struct ExpandedView: View {
         for provider in imageProviders {
             group.enter()
             provider.loadDataRepresentation(
-                forTypeIdentifier: UTType.png.identifier) { data, _ in
+                forTypeIdentifier: UTType.png.identifier) { data, error in
                 DispatchQueue.main.async {
-                    if let data { collected.images.append(data) }
+                    if error == nil, let data, !data.isEmpty {
+                        collected.images.append(data)
+                    } else {
+                        collected.failures += 1
+                    }
                     group.leave()
                 }
             }
         }
         group.notify(queue: .main) {
-            // Folders can't be shelved (the service copies files);
-            // filter here so the toast count is honest.
-            let files = collected.urls.filter { url in
+            // Folders can't be shelved (the service copies
+            // files); count them as failures so the toast is
+            // honest instead of silently ignoring them.
+            var files: [URL] = []
+            var failures = collected.failures
+            for url in collected.urls {
                 var isDirectory: ObjCBool = false
-                return FileManager.default.fileExists(
-                    atPath: url.path, isDirectory: &isDirectory)
-                    && !isDirectory.boolValue
+                if FileManager.default.fileExists(
+                    atPath: url.path, isDirectory: &isDirectory),
+                   !isDirectory.boolValue {
+                    files.append(url)
+                } else {
+                    failures += 1
+                }
             }
-            if !files.isEmpty { shelf.add(fileURLs: files) }
-            for image in collected.images {
-                shelf.add(imageData: image, suggestedName: "Image.png")
+            shelf.add(fileURLs: files, imageDatas: collected.images,
+                      preFailed: failures) { result in
+                showShelfDropToast(result)
             }
-            let saved = files.count + collected.images.count
-            if saved > 0 { appState.showShelfToast(count: saved) }
         }
         return true
     }
+
+    /// Toast from the service's real result, shown only once
+    /// the copies have finished; owns the auto-clear here.
+    private func showShelfDropToast(_ result: FileShelfService.AddResult) {
+        let text: String
+        let failure: Bool
+        if result.added == 0, result.cancelled > 0 {
+            text = "Shelf was cleared — drop wasn't saved"
+            failure = true
+        } else if !result.metadataSaved {
+            text = "Saved to Shelf, but the list couldn't be saved"
+            failure = true
+        } else if result.added > 0, result.failed == 0 {
+            text = result.added == 1
+                ? "Saved to Shelf"
+                : "Saved \(result.added) files to Shelf"
+            failure = false
+        } else if result.added > 0 {
+            text = "Saved \(result.added) to Shelf · \(result.failed) couldn't be added"
+            failure = true
+        } else {
+            text = result.failed == 1
+                ? "Couldn't save to Shelf"
+                : "Couldn't save \(result.failed) files to Shelf"
+            failure = true
+        }
+        shelfToastIsFailure = failure
+        appState.shelfToast = text
+        shelfToastClearWork?.cancel()
+        let appState = self.appState
+        let work = DispatchWorkItem { appState.shelfToast = nil }
+        shelfToastClearWork = work
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + (failure ? 3 : 1.8), execute: work)
+    }
+    // END BATCH B
 
     private var header: some View {
         HStack(spacing: 2) {

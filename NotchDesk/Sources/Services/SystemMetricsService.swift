@@ -51,10 +51,56 @@ final class SystemMetricsService: ObservableObject, @unchecked Sendable {
         var networkUpKBps: Double?
         var networkInterface: String?
         var networkIP: String?
+
+        /// Values rounded to (slightly finer than) what the UI
+        /// prints, so equality means "nothing on screen would
+        /// change". Non-finite values become nil — never a fake
+        /// number, and never a NaN that breaks equality forever.
+        func roundedForDisplay() -> Metrics {
+            func round(_ value: Double?, places: Double) -> Double? {
+                guard let value, value.isFinite else { return nil }
+                return (value * places).rounded() / places
+            }
+            var m = self
+            m.cpuPercent = round(cpuPercent, places: 10)
+            m.cpuUserPercent = round(cpuUserPercent, places: 10)
+            m.cpuSystemPercent = round(cpuSystemPercent, places: 10)
+            m.cpuIdlePercent = round(cpuIdlePercent, places: 10)
+            m.perCorePercent = perCorePercent.map {
+                $0.isFinite ? ($0 * 10).rounded() / 10 : 0
+            }
+            m.memoryUsedGB = round(memoryUsedGB, places: 100)
+            m.memoryTotalGB = round(memoryTotalGB, places: 100)
+            m.memoryFreeGB = round(memoryFreeGB, places: 100)
+            m.memoryAppGB = round(memoryAppGB, places: 100)
+            m.memoryWiredGB = round(memoryWiredGB, places: 100)
+            m.memoryCompressedGB = round(memoryCompressedGB, places: 100)
+            m.memoryCachedGB = round(memoryCachedGB, places: 100)
+            m.memoryActiveGB = round(memoryActiveGB, places: 100)
+            m.memoryInactiveGB = round(memoryInactiveGB, places: 100)
+            m.swapUsedGB = round(swapUsedGB, places: 100)
+            m.swapTotalGB = round(swapTotalGB, places: 100)
+            m.batteryPercent = round(batteryPercent, places: 10)
+            m.batteryTemperatureC = round(batteryTemperatureC, places: 10)
+            m.diskUsedGB = round(diskUsedGB, places: 100)
+            m.diskFreeGB = round(diskFreeGB, places: 100)
+            m.diskTotalGB = round(diskTotalGB, places: 100)
+            m.diskPurgeableGB = round(diskPurgeableGB, places: 100)
+            m.networkDownKBps = round(networkDownKBps, places: 10)
+            m.networkUpKBps = round(networkUpKBps, places: 10)
+            return m
+        }
     }
 
     @Published private(set) var metrics = Metrics()
     private var timer: Timer?
+    // Everything below except `timer`/`runningInterval`/
+    // `generation` is owned by `queue`: sampling reads and
+    // writes it only there. The old sample() read the
+    // @Published `metrics` (written on main) from the queue —
+    // a data race — so the queue keeps its own last sample
+    // and only the finished value hops to main.
+    private var lastSample = Metrics()
     private var lastSampleAt: Date?
     private var lastCores: [(user: UInt32, system: UInt32, idle: UInt32, nice: UInt32)]?
     private var lastNetworkCounters: [String: (received: UInt32, sent: UInt32)]?
@@ -62,17 +108,44 @@ final class SystemMetricsService: ObservableObject, @unchecked Sendable {
     private var tick = 0
     private var cachedPrimary: (name: String?, ip: String?) = (nil, nil)
     private let queue = DispatchQueue(label: "notchdesk.metrics", qos: .utility)
+    /// Bumped on every start/stop (main thread). A sample or
+    /// publish carrying an older generation is dropped, so
+    /// stop() really cancels queued work instead of letting a
+    /// sample land after the Stats tab has closed.
+    /// `queueGeneration` is the queue-owned mirror, updated in
+    /// queue order so a sample can check it without racing the
+    /// main-thread value.
+    private var generation = 0
+    private var queueGeneration = 0
 
     private var runningInterval: Int?
 
     func start(refreshSeconds: Int = 1) {
-        let interval = max(1, refreshSeconds)
+        let interval = min(60, max(1, refreshSeconds))
         // Already sampling at this rate (e.g. an unrelated
         // settings change): restarting would force an immediate
         // extra sample + publish for nothing.
         guard runningInterval != interval else { return }
         stop()
         runningInterval = interval
+        generation += 1
+        let gen = generation
+        // Fresh open, fresh everything: reset the tick so the
+        // slow fields (battery/disk/interface/IP) are read on
+        // the first sample instead of up to 15 ticks later,
+        // and drop the CPU/network baselines so the first
+        // sample is not an average over the time the tab was
+        // closed. Enqueued before refresh()'s sample, so queue
+        // order guarantees it lands first.
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.queueGeneration = gen
+            self.tick = 0
+            self.lastCores = nil
+            self.lastNetworkCounters = nil
+            self.lastNetworkSampleAt = nil
+            self.lastSampleAt = nil
+        }
         refresh()
         let timer = Timer(timeInterval: TimeInterval(interval),
                           repeats: true) { [weak self] _ in self?.refresh() }
@@ -83,16 +156,25 @@ final class SystemMetricsService: ObservableObject, @unchecked Sendable {
         self.timer = timer
     }
 
-    func stop() { timer?.invalidate(); timer = nil; runningInterval = nil }
+    func stop() {
+        timer?.invalidate()
+        timer = nil
+        runningInterval = nil
+        generation += 1
+        let gen = generation
+        queue.async { [weak self] in self?.queueGeneration = gen }
+    }
 
     func refresh() {
         // Sample off the main thread; only the publish hops back.
-        queue.async { [weak self] in self?.sample() }
+        let gen = generation
+        queue.async { [weak self] in self?.sample(generation: gen) }
     }
 
-    private func sample() {
+    private func sample(generation gen: Int) {
+        guard gen == queueGeneration else { return }
         tick += 1
-        var m = metrics
+        var m = lastSample
         let now = Date()
         // Long gap (sleep): baselines are meaningless, reset them.
         if let last = lastSampleAt, now.timeIntervalSince(last) > 30 {
@@ -108,7 +190,10 @@ final class SystemMetricsService: ObservableObject, @unchecked Sendable {
         m.cpuSystemPercent = cpu.system
         m.cpuIdlePercent = cpu.idle
         m.perCorePercent = cpu.perCore
-        m.coreCount = cpu.perCore.count
+        // Real core count even on the first sample, where there
+        // is no baseline for per-core percentages yet — the UI
+        // used to show "Cores 0" until the second tick.
+        m.coreCount = cpu.coreCount
 
         memory(into: &m)
 
@@ -129,19 +214,34 @@ final class SystemMetricsService: ObservableObject, @unchecked Sendable {
         m.networkInterface = cachedPrimary.name
         m.networkIP = cachedPrimary.ip
 
-        DispatchQueue.main.async { if self.metrics != m { self.metrics = m } }
+        // Round to display precision before comparing/publishing:
+        // unrounded doubles differ in the last bits on every
+        // sample, so the equality gate below never held and
+        // Stats re-rendered even when nothing shown had changed.
+        m = m.roundedForDisplay()
+        lastSample = m
+        DispatchQueue.main.async { [weak self] in
+            guard let self, gen == self.generation else { return }
+            if self.metrics != m { self.metrics = m }
+        }
     }
 
     // MARK: - CPU (host_processor_info, per-core tick deltas)
 
     private func cpuSample()
-        -> (total: Double?, user: Double?, system: Double?, idle: Double?, perCore: [Double]) {
+        -> (total: Double?, user: Double?, system: Double?, idle: Double?,
+            perCore: [Double], coreCount: Int) {
         var cpuCount: natural_t = 0
         var info: processor_info_array_t?
         var infoCount: mach_msg_type_number_t = 0
         let kr = host_processor_info(mach_host_self(), PROCESSOR_CPU_LOAD_INFO,
                                      &cpuCount, &info, &infoCount)
-        guard kr == KERN_SUCCESS, let info else { return (nil, nil, nil, nil, []) }
+        guard kr == KERN_SUCCESS, let info else {
+            // Percentages unknown, but the core count is still
+            // a fact the UI can show instead of "Cores 0".
+            return (nil, nil, nil, nil, [],
+                    ProcessInfo.processInfo.processorCount)
+        }
         defer {
             vm_deallocate(mach_task_self_,
                           vm_address_t(bitPattern: info),
@@ -158,7 +258,7 @@ final class SystemMetricsService: ObservableObject, @unchecked Sendable {
         }
         guard let previous = lastCores, previous.count == cores.count else {
             lastCores = cores
-            return (nil, nil, nil, nil, [])
+            return (nil, nil, nil, nil, [], cores.count)
         }
         lastCores = cores
         var perCore: [Double] = []
@@ -170,15 +270,20 @@ final class SystemMetricsService: ObservableObject, @unchecked Sendable {
             let n = Double(now.nice &- before.nice)
             dUser += u; dSystem += s; dIdle += i; dNice += n
             let total = u + s + i + n
-            perCore.append(total > 0 ? min(100, (u + s + n) / total * 100) : 0)
+            perCore.append(total > 0
+                ? min(100, max(0, (u + s + n) / total * 100)) : 0)
         }
         let total = dUser + dSystem + dIdle + dNice
-        guard total > 0 else { return (nil, nil, nil, nil, perCore) }
-        return (total: min(100, (dUser + dSystem + dNice) / total * 100),
-                user: (dUser + dNice) / total * 100,
-                system: dSystem / total * 100,
-                idle: dIdle / total * 100,
-                perCore: perCore)
+        guard total > 0 else { return (nil, nil, nil, nil, perCore, cores.count) }
+        func percent(_ part: Double) -> Double {
+            min(100, max(0, part / total * 100))
+        }
+        return (total: percent(dUser + dSystem + dNice),
+                user: percent(dUser + dNice),
+                system: percent(dSystem),
+                idle: percent(dIdle),
+                perCore: perCore,
+                coreCount: cores.count)
     }
 
     // MARK: - Memory (host_statistics64, Activity Monitor convention)
@@ -192,8 +297,27 @@ final class SystemMetricsService: ObservableObject, @unchecked Sendable {
                 host_statistics64(mach_host_self(), HOST_VM_INFO64, $0, &count)
             }
         }
-        guard kr == KERN_SUCCESS else { return }
+        guard kr == KERN_SUCCESS else {
+            // A failed read clears the fields: showing the last
+            // good numbers forever would be a stale lie.
+            m.memoryUsedGB = nil; m.memoryTotalGB = nil
+            m.memoryFreeGB = nil; m.memoryAppGB = nil
+            m.memoryWiredGB = nil; m.memoryCompressedGB = nil
+            m.memoryCachedGB = nil; m.memoryActiveGB = nil
+            m.memoryInactiveGB = nil; m.memoryPressure = nil
+            m.swapUsedGB = nil; m.swapTotalGB = nil
+            return
+        }
         let page = Double(sysconf(Int32(_SC_PAGESIZE)))
+        guard page > 0 else {
+            m.memoryUsedGB = nil; m.memoryTotalGB = nil
+            m.memoryFreeGB = nil; m.memoryAppGB = nil
+            m.memoryWiredGB = nil; m.memoryCompressedGB = nil
+            m.memoryCachedGB = nil; m.memoryActiveGB = nil
+            m.memoryInactiveGB = nil; m.memoryPressure = nil
+            m.swapUsedGB = nil; m.swapTotalGB = nil
+            return
+        }
         let gib = 1_073_741_824.0
         func gb(_ pages: UInt64) -> Double { Double(pages) * page / gib }
         let total = Double(ProcessInfo.processInfo.physicalMemory) / gib
@@ -224,45 +348,79 @@ final class SystemMetricsService: ObservableObject, @unchecked Sendable {
             case 4: "Critical"
             default: nil
             }
+        } else {
+            m.memoryPressure = nil
         }
         var swap = xsw_usage()
         var swapSize = MemoryLayout<xsw_usage>.size
         if sysctlbyname("vm.swapusage", &swap, &swapSize, nil, 0) == 0 {
             m.swapUsedGB = Double(swap.xsu_used) / gib
             m.swapTotalGB = Double(swap.xsu_total) / gib
+        } else {
+            m.swapUsedGB = nil
+            m.swapTotalGB = nil
         }
+    }
+
+    /// NSNumber → Int with the clamp done in Double first:
+    /// `intValue` on an out-of-range or non-finite number is
+    /// undefined behaviour territory, and these values come
+    /// from IOKit dictionaries whose contents are not ours to
+    /// trust. Nil for missing/non-finite.
+    private static func safeInt(_ number: NSNumber?,
+                                in range: ClosedRange<Double>) -> Int? {
+        guard let value = number?.doubleValue, value.isFinite else {
+            return nil
+        }
+        return Int(min(max(value, range.lowerBound), range.upperBound))
     }
 
     // MARK: - Battery (IOPowerSources + AppleSmartBattery registry)
 
     private func battery(into m: inout Metrics) {
-        guard let blob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
-              let list = IOPSCopyPowerSourcesList(blob)?.takeRetainedValue() as? [CFTypeRef]
-        else { return }
-        for source in list {
-            guard let desc = IOPSGetPowerSourceDescription(blob, source)?
-                .takeUnretainedValue() as? [String: Any],
-                  (desc[kIOPSTypeKey as String] as? String) == (kIOPSInternalBatteryType as String),
-                  (desc[kIOPSIsPresentKey as String] as? Bool) == true
-            else { continue }
-            let current = (desc[kIOPSCurrentCapacityKey as String] as? NSNumber)?.doubleValue
-            let maxCap = (desc[kIOPSMaxCapacityKey as String] as? NSNumber)?.doubleValue ?? 100
-            if let current, maxCap > 0 {
-                m.batteryPercent = min(100, current / maxCap * 100)
+        // Start from cleared: every field below is rewritten
+        // from this read or stays nil. The old code only
+        // overwrote fields it found, so a battery that stopped
+        // reporting (or an adapter unplugged) left its last
+        // values on screen forever.
+        m.batteryPercent = nil
+        m.batteryCharging = nil
+        m.batteryCharged = nil
+        m.batteryOnAC = nil
+        m.batteryMinutesRemaining = nil
+        m.batteryHealth = nil
+        m.adapterWatts = nil
+        if let blob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+           let list = IOPSCopyPowerSourcesList(blob)?.takeRetainedValue() as? [CFTypeRef] {
+            for source in list {
+                guard let desc = IOPSGetPowerSourceDescription(blob, source)?
+                    .takeUnretainedValue() as? [String: Any],
+                      (desc[kIOPSTypeKey as String] as? String) == (kIOPSInternalBatteryType as String),
+                      (desc[kIOPSIsPresentKey as String] as? Bool) == true
+                else { continue }
+                let current = (desc[kIOPSCurrentCapacityKey as String] as? NSNumber)?.doubleValue
+                let maxCap = (desc[kIOPSMaxCapacityKey as String] as? NSNumber)?.doubleValue ?? 100
+                if let current, current.isFinite, maxCap > 0, maxCap.isFinite {
+                    m.batteryPercent = min(100, max(0, current / maxCap * 100))
+                }
+                m.batteryCharging = desc[kIOPSIsChargingKey as String] as? Bool
+                m.batteryCharged = desc[kIOPSIsChargedKey as String] as? Bool
+                let state = desc[kIOPSPowerSourceStateKey as String] as? String
+                m.batteryOnAC = state.map { $0 == (kIOPSACPowerValue as String) }
+                let minutes = Self.safeInt(
+                    m.batteryCharging == true
+                        ? desc[kIOPSTimeToFullChargeKey as String] as? NSNumber
+                        : desc[kIOPSTimeToEmptyKey as String] as? NSNumber,
+                    in: 0...100_000)
+                m.batteryMinutesRemaining = (minutes ?? 0) > 0 ? minutes : nil
+                m.batteryHealth = desc[kIOPSBatteryHealthKey as String] as? String
+                break
             }
-            m.batteryCharging = desc[kIOPSIsChargingKey as String] as? Bool
-            m.batteryCharged = desc[kIOPSIsChargedKey as String] as? Bool
-            let state = desc[kIOPSPowerSourceStateKey as String] as? String
-            m.batteryOnAC = state == (kIOPSACPowerValue as String)
-            let minutes = m.batteryCharging == true
-                ? (desc[kIOPSTimeToFullChargeKey as String] as? NSNumber)?.intValue
-                : (desc[kIOPSTimeToEmptyKey as String] as? NSNumber)?.intValue
-            m.batteryMinutesRemaining = (minutes ?? 0) > 0 ? minutes : nil
-            m.batteryHealth = desc[kIOPSBatteryHealthKey as String] as? String
-            break
         }
         if let adapter = IOPSCopyExternalPowerAdapterDetails()?.takeRetainedValue() as? [String: Any] {
-            m.adapterWatts = (adapter[kIOPSPowerAdapterWattsKey as String] as? NSNumber)?.intValue
+            m.adapterWatts = Self.safeInt(
+                adapter[kIOPSPowerAdapterWattsKey as String] as? NSNumber,
+                in: 0...1_000)
         }
         batteryRegistry(into: &m)
     }
@@ -270,6 +428,13 @@ final class SystemMetricsService: ObservableObject, @unchecked Sendable {
     /// Best-effort extras (cycles, capacities, temperature). Keys are
     /// undocumented and move between releases — every field optional.
     private func batteryRegistry(into m: inout Metrics) {
+        // Cleared first, like battery(into:): a registry read
+        // that starts failing must not leave stale cycles /
+        // capacities / temperature on screen.
+        m.batteryCycles = nil
+        m.batteryDesignCapacity = nil
+        m.batteryFullCapacity = nil
+        m.batteryTemperatureC = nil
         let service = IOServiceGetMatchingService(
             kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"))
         guard service != 0 else { return }
@@ -281,8 +446,12 @@ final class SystemMetricsService: ObservableObject, @unchecked Sendable {
         let nested = dict["BatteryData"] as? [String: Any] ?? [:]
         func intValue(_ keys: [String]) -> Int? {
             for key in keys {
-                if let n = dict[key] as? NSNumber { return n.intValue }
-                if let n = nested[key] as? NSNumber { return n.intValue }
+                if let n = dict[key] as? NSNumber {
+                    return Self.safeInt(n, in: 0...10_000_000)
+                }
+                if let n = nested[key] as? NSNumber {
+                    return Self.safeInt(n, in: 0...10_000_000)
+                }
             }
             return nil
         }
@@ -303,15 +472,24 @@ final class SystemMetricsService: ObservableObject, @unchecked Sendable {
             .volumeTotalCapacityKey, .volumeAvailableCapacityKey,
             .volumeAvailableCapacityForImportantUsageKey]
         guard let values = try? URL(fileURLWithPath: "/").resourceValues(forKeys: keys),
-              let total = values.volumeTotalCapacity, total > 0 else { return }
-        let freeNow = Int64(values.volumeAvailableCapacity ?? 0)
+              let total = values.volumeTotalCapacity, total > 0 else {
+            m.diskUsedGB = nil; m.diskFreeGB = nil
+            m.diskTotalGB = nil; m.diskPurgeableGB = nil
+            return
+        }
+        let totalBytes = Int64(total)
+        let freeNow = min(max(Int64(values.volumeAvailableCapacity ?? 0), 0),
+                          totalBytes)
         var available = values.volumeAvailableCapacityForImportantUsage ?? 0
         if available <= 0 { available = freeNow }
-        available = max(available, freeNow)
+        // Available (incl. purgeable) can be reported above the
+        // volume size; used must never go negative and free
+        // must never exceed the disk it is free on.
+        available = min(max(available, freeNow), totalBytes)
         let gb = 1_000_000_000.0
-        m.diskTotalGB = Double(total) / gb
+        m.diskTotalGB = Double(totalBytes) / gb
         m.diskFreeGB = Double(available) / gb
-        m.diskUsedGB = Double(Int64(total) - available) / gb
+        m.diskUsedGB = Double(max(0, totalBytes - available)) / gb
         m.diskPurgeableGB = Double(max(0, available - freeNow)) / gb
     }
 
@@ -411,16 +589,19 @@ final class SystemMetricsService: ObservableObject, @unchecked Sendable {
 
 /// Formatting helpers shared by stats views (pure, testable).
 enum StatsFormat {
+    // Every Double → Int conversion clamps in Double first:
+    // Int(hugeOrNaN) traps, and these values ultimately come
+    // from system counters and Spotify's replies.
     static func percent(_ value: Double?) -> String {
-        guard let value else { return "—" }
-        return "\(Int(value.rounded()))%"
+        guard let value, value.isFinite else { return "—" }
+        return "\(Int(min(100, max(0, value)).rounded()))%"
     }
     static func gb(_ value: Double?) -> String {
-        guard let value else { return "—" }
-        return String(format: "%.1f GB", value)
+        guard let value, value.isFinite else { return "—" }
+        return String(format: "%.1f GB", max(0, value))
     }
     static func rate(kbps: Double?) -> String {
-        guard let kbps else { return "—" }
+        guard let kbps, kbps.isFinite else { return "—" }
         if kbps < 1 { return "0 KB/s" }
         if kbps < 1000 { return String(format: "%.0f KB/s", kbps) }
         return String(format: "%.1f MB/s", kbps / 1000)
@@ -430,7 +611,8 @@ enum StatsFormat {
         return "\(value / 60):\(String(format: "%02d", value % 60))"
     }
     static func trackTime(_ seconds: Double) -> String {
-        let total = max(0, Int(seconds.rounded()))
+        guard seconds.isFinite else { return "0:00" }
+        let total = Int(min(1_000_000, max(0, seconds)).rounded())
         return "\(total / 60):\(String(format: "%02d", total % 60))"
     }
 }

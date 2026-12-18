@@ -143,7 +143,6 @@ struct LyricsView: View {
     @ObservedObject var appState: AppState
     @ObservedObject var media: MediaService
     @ObservedObject var lyrics: LyricsService
-    @State private var now = Date()
     @State private var currentIndex: Int?
     private let timer = Timer.publish(every: 0.25, on: .main, in: .common)
         .autoconnect()
@@ -167,6 +166,8 @@ struct LyricsView: View {
                 message("Instrumental")
             case .notFound:
                 message("No lyrics for this song")
+            case .unavailable:
+                message("Lyrics unavailable right now")
             case .idle:
                 message(media.track == nil ? "Play something on Spotify" : "Finding lyrics…")
             }
@@ -176,9 +177,16 @@ struct LyricsView: View {
         .onReceive(timer) { tick in
             // Tick only drives synced-line highlighting; plain /
             // not-found states must not re-render 4x per second.
-            guard media.track?.isPlaying == true,
+            // The tick time is used directly instead of stored:
+            // writing it to @State re-rendered this view on every
+            // tick even when the sung line had not changed.
+            // updateCurrentIndex only mutates (and republishes)
+            // when the line actually changes.
+            guard let track = media.track, track.isPlaying,
                   case .synced = lyrics.state else { return }
-            now = tick
+            updateCurrentIndex(
+                position: MediaService.interpolatedPosition(
+                    of: track, now: tick))
         }
         .onChange(of: position) { _, newPosition in
             updateCurrentIndex(position: newPosition)
@@ -192,7 +200,7 @@ struct LyricsView: View {
 
     private var position: Double {
         guard let track = media.track else { return 0 }
-        return MediaService.interpolatedPosition(of: track, now: now)
+        return MediaService.interpolatedPosition(of: track, now: Date())
     }
 
     private func updateCurrentIndex(position: Double) {
@@ -241,20 +249,27 @@ struct LyricsView: View {
     }
 
     private func plainView(_ lines: [LyricsService.Line]) -> some View {
-        ScrollView {
-            LazyVStack(spacing: 6) {
-                ForEach(lines) { line in
-                    Text(line.text.isEmpty ? " " : line.text)
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(DesignTokens.secondaryText)
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: .infinity)
+        VStack(spacing: 2) {
+            // Plain lyrics have no timing: say so instead of
+            // letting them look like synced lyrics that froze.
+            Text("Lyrics not synced")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(DesignTokens.tertiaryText)
+            ScrollView {
+                LazyVStack(spacing: 6) {
+                    ForEach(lines) { line in
+                        Text(line.text.isEmpty ? " " : line.text)
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(DesignTokens.secondaryText)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: .infinity)
+                    }
                 }
+                .padding(.horizontal, 24)
+                .padding(.vertical, 6)
             }
-            .padding(.horizontal, 24)
-            .padding(.vertical, 10)
+            .scrollIndicators(.hidden)
         }
-        .scrollIndicators(.hidden)
     }
 
     private func message(_ text: String) -> some View {

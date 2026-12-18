@@ -62,12 +62,12 @@ enum UpdateConfig {
     }
 
     /// True only when the feed URL is real (not the placeholder)
-    /// And an EdDSA public key is present. Sparkle refuses to
+    /// and an EdDSA public key is present. Sparkle refuses to
     /// install unsigned updates, so checking without a key would
     /// only ever produce a dead end.
     static var isConfigured: Bool {
-        guard let feedURL, let publicEdKey else { return false }
-        return feedURL.absoluteString != placeholderFeedURL && !publicEdKey.isEmpty
+        UpdateConfiguration.isConfigured(feedURL: feedURL,
+                                         publicEdKey: publicEdKey)
     }
 
     /// The running version, for the decision and the Settings
@@ -116,8 +116,27 @@ struct UpdateConfiguration: Equatable, Sendable {
     }
 
     var isConfigured: Bool {
+        Self.isConfigured(feedURL: feedURL, publicEdKey: publicEdKey)
+    }
+
+    /// Configured means all of: a real feed URL (not the
+    /// placeholder), served over https with a host (a plain-http
+    /// or hostless feed is a misconfiguration, and Sparkle
+    /// would be fetching update metadata in the clear), and a
+    /// plausible EdDSA public key — base64 decoding to the
+    /// 32 bytes of an Ed25519 public key, which is what
+    /// Sparkle's generate_keys emits. A stray non-empty string
+    /// in Info.plist used to count as configured and only fail
+    /// later, inside Sparkle, with no honest state to show.
+    static func isConfigured(feedURL: URL?, publicEdKey: String?) -> Bool {
         guard let feedURL, let publicEdKey else { return false }
-        return feedURL.absoluteString != UpdateConfig.placeholderFeedURL && !publicEdKey.isEmpty
+        guard feedURL.absoluteString != UpdateConfig.placeholderFeedURL,
+              feedURL.scheme?.lowercased() == "https",
+              let host = feedURL.host, !host.isEmpty else { return false }
+        let key = publicEdKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let decoded = Data(base64Encoded: key),
+              decoded.count == 32 else { return false }
+        return true
     }
 }
 
@@ -203,6 +222,16 @@ protocol UpdateBackendDelegate: AnyObject, Sendable {
     func backendDidFindUpdate(version: String, build: String, releaseNotesURL: URL?)
     func backendDidNotFindUpdate()
     func backendDidFail(_ message: String)
+    /// The backend check ended because the user cancelled
+    /// (Sparkle's install window dismissed). Terminal, like
+    /// the others: the service must clear its manual-check
+    /// flag here too, or the next automatic failure would be
+    /// misread as the answer to a manual check.
+    func backendDidCancel()
+}
+
+extension UpdateBackendDelegate {
+    func backendDidCancel() {}
 }
 
 /// The feed fetch, behind a protocol so tests can inject canned
@@ -218,10 +247,24 @@ protocol UpdateFeedFetcher: Sendable {
 final class URLSessionFeedFetcher: UpdateFeedFetcher, @unchecked Sendable {
     private let session: URLSession
     init(session: URLSession = .shared) { self.session = session }
+
+    /// An appcast is a few KB of XML. Anything past this cap is
+    /// a broken or hostile feed, not an update list — refuse it
+    /// instead of buffering and parsing unbounded data.
+    static let maximumFeedBytes = 2 * 1024 * 1024
+
     func fetchFeed(from url: URL) async throws -> Data {
-        let (data, response) = try await session.data(from: url)
+        var request = URLRequest(url: url)
+        // A hung feed must not leave Settings on "Checking…"
+        // forever; 15s is generous for a small XML file.
+        request.timeoutInterval = 15
+        let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw URLError(.badServerResponse)
+        }
+        if http.expectedContentLength > Int64(Self.maximumFeedBytes)
+            || data.count > Self.maximumFeedBytes {
+            throw URLError(.dataLengthExceedsMaximum)
         }
         return data
     }
@@ -356,6 +399,10 @@ final class URLSessionFeedFetcher: UpdateFeedFetcher, @unchecked Sendable {
                 delegate?.backendDidNotFindUpdate()
                 return
             case 4007: // SUInstallationCanceledError
+                // Still terminal: the service's manual-check
+                // flag must clear, or a later automatic failure
+                // would be shown as if the user had asked.
+                delegate?.backendDidCancel()
                 return
             default:
                 break
@@ -429,6 +476,30 @@ final class UpdateService: ObservableObject, @unchecked Sendable {
     /// (reset) by whichever callback answers the check, so a
     /// later automatic check is never misread as manual.
     private var backendCheckWasManual = false
+    /// Generation of the newest check/event. Every feed check
+    /// claims a generation when it starts; only the newest may
+    /// publish. Without this, a slow first check (or a
+    /// background check overtaken by the user's manual one, a
+    /// dismiss, a reset, or a Sparkle callback) could land
+    /// last and overwrite the fresher answer with a stale one.
+    /// Guarded by `generationLock`: checks start and finish on
+    /// background tasks while backend callbacks arrive on the
+    /// main actor.
+    private var checkGeneration = 0
+    private let generationLock = NSLock()
+
+    private func nextGeneration() -> Int {
+        generationLock.lock()
+        defer { generationLock.unlock() }
+        checkGeneration += 1
+        return checkGeneration
+    }
+
+    private func isCurrentGeneration(_ generation: Int) -> Bool {
+        generationLock.lock()
+        defer { generationLock.unlock() }
+        return generation == checkGeneration
+    }
 
     /// `backend` / `fetcher` / `config` are injectable so tests
     /// can drive the state machine without Sparkle, a network,
@@ -543,8 +614,16 @@ final class UpdateService: ObservableObject, @unchecked Sendable {
     /// time too — resetting only the persisted value left the
     /// Settings line showing a check the reset claimed to clear.
     func resetLastCheck() {
-        lastCheckAt = nil
-        lastCheckError = nil
+        // Invalidate any in-flight check so its result cannot
+        // resurrect the last-check time the reset just cleared,
+        // and clear the manual flag with the rest.
+        _ = nextGeneration()
+        backendCheckWasManual = false
+        publish {
+            self.lastCheckAt = nil
+            self.lastCheckError = nil
+            self.state = self.config.isConfigured ? .idle : .notConfigured
+        }
     }
 
     func applyAutomaticChecksSetting() {
@@ -565,12 +644,31 @@ final class UpdateService: ObservableObject, @unchecked Sendable {
     /// at a user who did not ask for a check.
     func checkForUpdates(manual: Bool) async {
         guard config.isConfigured, let feedURL = config.feedURL else {
+            _ = nextGeneration()
             publish { self.state = .notConfigured }
             return
         }
-        publish { self.state = .checking }
+        let generation = nextGeneration()
+        // Only a manual check shows .checking. A background
+        // check that set it and then failed used to leave the
+        // state stuck on "Checking…" forever (the failure path
+        // deliberately leaves the previous state alone — which
+        // was the .checking it had just overwritten).
+        if manual {
+            publish {
+                guard self.isCurrentGeneration(generation) else { return }
+                self.state = .checking
+            }
+        }
         do {
             let data = try await fetcher.fetchFeed(from: feedURL)
+            // A newer check/event (manual check, dismiss, reset,
+            // Sparkle callback) superseded this one while the
+            // feed was in flight, or automatic checks were
+            // switched off under a background check: the stale
+            // result must not win.
+            guard isCurrentGeneration(generation),
+                  manual || !Task.isCancelled else { return }
             let parsed = Appcast.parse(data)
             switch parsed {
             case .failure(let error):
@@ -589,6 +687,9 @@ final class UpdateService: ObservableObject, @unchecked Sendable {
                     runningSystemVersion: Appcast.Version(config.systemVersion))
                 let now = Date()
                 publish {
+                    // Re-checked inside the publish: it may run
+                    // a runloop turn later, after a newer event.
+                    guard self.isCurrentGeneration(generation) else { return }
                     self.lastCheckAt = now
                     self.lastCheckError = nil
                     if let item = decision.item {
@@ -610,8 +711,11 @@ final class UpdateService: ObservableObject, @unchecked Sendable {
                 }
             }
         } catch {
+            guard isCurrentGeneration(generation),
+                  manual || !Task.isCancelled else { return }
             let message = (error as? UpdateCheckError)?.plainMessage ?? error.localizedDescription
             publish {
+                guard self.isCurrentGeneration(generation) else { return }
                 self.lastCheckAt = Date()
                 self.lastCheckError = message
                 if manual {
@@ -666,6 +770,9 @@ final class UpdateService: ObservableObject, @unchecked Sendable {
     /// version" in its window is separate — only a manual check
     /// re-offers a Sparkle-skipped version.)
     func dismissAvailableUpdate() {
+        // A check still in flight must not re-offer what the
+        // user just dismissed when it lands.
+        _ = nextGeneration()
         publish {
             if case .updateAvailable = self.state { self.state = .idle }
         }
@@ -702,7 +809,7 @@ final class UpdateService: ObservableObject, @unchecked Sendable {
         }
     }
 
-    private func publish(_ mutation: @escaping () -> Void) {
+    private func publish(_ mutation: @escaping @Sendable () -> Void) {
         if Thread.isMainThread { mutation() }
         else { DispatchQueue.main.async(execute: mutation) }
     }
@@ -739,8 +846,11 @@ extension UpdateService: UpdateBackendDelegate {
     func backendDidFindUpdate(version: String, build: String, releaseNotesURL: URL?) {
         // Consumed first: an unparseable version returns early
         // below, and the flag must not survive to mislabel a
-        // later automatic check as manual.
+        // later automatic check as manual. The generation bump
+        // likewise stops an in-flight feed check overwriting
+        // Sparkle's fresher answer.
         backendCheckWasManual = false
+        _ = nextGeneration()
         let parsed = Appcast.Version(version)
         guard parsed.isValid else { return }
         // Sparkle's own check can offer a prerelease — the
@@ -766,6 +876,7 @@ extension UpdateService: UpdateBackendDelegate {
 
     func backendDidNotFindUpdate() {
         backendCheckWasManual = false
+        _ = nextGeneration()
         let now = Date()
         publish {
             self.lastCheckAt = now
@@ -784,6 +895,7 @@ extension UpdateService: UpdateBackendDelegate {
         // never hides an update that is already on offer.
         let wasManual = backendCheckWasManual
         backendCheckWasManual = false
+        _ = nextGeneration()
         publish {
             self.lastCheckAt = Date()
             self.lastCheckError = message
@@ -791,5 +903,14 @@ extension UpdateService: UpdateBackendDelegate {
                 self.state = .failed(message)
             }
         }
+    }
+
+    func backendDidCancel() {
+        // Terminal callback like the others: clear the manual
+        // flag, but leave the state alone — cancelling
+        // Sparkle's window is not a failure, and an update
+        // that was on offer stays on offer.
+        backendCheckWasManual = false
+        _ = nextGeneration()
     }
 }

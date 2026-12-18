@@ -41,11 +41,12 @@ struct BatteryView: View {
         }
         .task {
             // The service also refreshes instantly on IOPS change
-            // notifications (connect/disconnect/level); this short
-            // poll while the tab is visible is just a safety net.
+            // notifications (connect/disconnect/level); this poll
+            // while the tab is visible is just a safety net, so
+            // 10s is plenty — the notification covers changes.
             while !Task.isCancelled {
                 battery.refresh()
-                try? await Task.sleep(for: .seconds(2.5))
+                try? await Task.sleep(for: .seconds(10))
             }
         }
     }
@@ -66,7 +67,7 @@ struct BatteryView: View {
                     Text(device.name)
                         .font(.system(size: 18, weight: .semibold))
                         .foregroundStyle(.white)
-                    Text(device.isCharging ? "Charging" : "On battery")
+                    Text(device.stateText)
                         .font(.system(size: 13))
                         .foregroundStyle(DesignTokens.secondaryText)
                 }

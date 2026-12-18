@@ -19,6 +19,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state.notchPanel = panel
         state.menuBar = menuBar
         state.hotkeyManager = hotkeys
+        hotkeys?.onFailuresChanged = { [weak state] in
+            state?.refreshHotkeyConflicts()
+        }
         hotkeys?.registerDefaults()
         state.refreshHotkeyConflicts()
 
@@ -28,6 +31,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // sampling while the app sits invisible in the notch.
         state.updates.startAutomaticChecks()
         menuBar?.setVisible(state.settings.showInMenuBar)
+        // Re-apply settings at launch: launch-at-login is
+        // re-registered/re-checked against SMAppService's real
+        // status (incl. requiresApproval), and every other
+        // service-side setting is pushed to its owner once,
+        // instead of only taking effect on the first change.
+        state.applySettings()
         panel.showCollapsed()
     }
 

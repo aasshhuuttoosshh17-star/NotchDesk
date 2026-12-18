@@ -4,7 +4,7 @@ Issues and pull requests are welcome.
 
 ## Building
 
-You need macOS 26+ and Xcode 26+.
+You need macOS 26 or later and Xcode 26 or later (Swift 6.2+).
 
 ```bash
 git clone https://github.com/aasshhuuttoosshh17-star/NotchDesk.git
@@ -13,13 +13,21 @@ python3 scripts/generate_project.py
 open NotchDesk.xcodeproj
 ```
 
-Run the **NotchDesk** scheme with ⌘R. The project file is generated,
-so if you add or remove source files, re-run
-`python3 scripts/generate_project.py` rather than editing
-`project.pbxproj`.
+In Xcode, select the **NotchDesk** target, open **Signing &
+Capabilities**, and set **Team** to your Personal Team (a free Apple
+ID works — no paid developer account needed). Then run the
+**NotchDesk** scheme with ⌘R. The first build downloads the one
+third-party dependency, Sparkle, via Swift Package Manager, so it
+needs an internet connection.
+
+The project file is generated, so if you add or remove source files,
+re-run `python3 scripts/generate_project.py` and commit the
+regenerated `project.pbxproj` rather than editing it by hand. CI
+fails if the committed project file doesn't match what the generator
+produces.
 
 Core logic lives in `NotchDeskCore/` (Foundation only, no AppKit)
-and tests with plain SwiftPM:
+and tests with plain SwiftPM (Swift 6.2+):
 
 ```bash
 cd NotchDeskCore && swift test
@@ -30,11 +38,15 @@ the app and runs both suites on macOS, plus the core tests on Linux.
 
 ## Layout
 
-- `NotchDesk/Sources/Shell/` — the notch panel, menu bar item, hotkeys
-- `NotchDesk/Sources/Services/` — Spotify control, saved clips,
-  system metrics, settings, updates
-- `NotchDesk/Sources/Views/` — SwiftUI panels: overview, clips,
-  stats, settings
+- `NotchDesk/Sources/App/` — app entry point, shared state, design
+  tokens
+- `NotchDesk/Sources/Shell/` — the notch panel, menu bar item,
+  global hotkeys
+- `NotchDesk/Sources/Services/` — Spotify control and lyrics,
+  weather, battery, saved clipboard text, file shelf, system
+  metrics, settings, updates
+- `NotchDesk/Sources/Views/` — SwiftUI panels: Home, Clipboard,
+  Battery, Shelf, Stats, Settings
 - `NotchDeskCore/` — pure logic: hotkey conflict checks and
   update-feed decisions
 
@@ -49,12 +61,16 @@ the app and runs both suites on macOS, plus the core tests on Linux.
 - Say what you changed and how you checked it.
 
 One ground rule: NotchDesk is local-first. No accounts, no analytics,
-no tracking, and no network calls beyond update checks and fetching
-Spotify album artwork. Anything that sends user data off the Mac
-won't be merged.
+no tracking, and no network calls beyond the ones the app already
+makes: weather (Open-Meteo for the forecast, BigDataCloud for the
+city name), lyrics (LRCLIB), album artwork (Spotify's image CDN),
+and — once configured — update checks. Anything that sends more user
+data off the Mac, or sends it anywhere new, won't be merged without
+a very good reason discussed in an issue first.
 
 ## Bugs
 
-Open an issue with your macOS version, what you did, what you
-expected, and what happened instead. A screenshot helps if it's
-visual. Please don't paste private clipboard contents into issues.
+Open an issue with your macOS version, your NotchDesk version (shown
+at the bottom of Settings), what you did, what you expected, and what
+happened instead. A screenshot helps if it's visual. Please don't
+paste private clipboard contents into issues.

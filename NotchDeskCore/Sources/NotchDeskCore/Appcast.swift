@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationXML)
+import FoundationXML
+#endif
 
 /// Sparkle appcast parsing + update decision.
 /// Pure logic only: no Sparkle, no network, no AppKit. The app
@@ -170,6 +173,13 @@ public enum Appcast {
         /// (enclosure attribute or `<sparkle:minimumSystemVersion>`
         /// Element). Nil means "no requirement stated".
         public var minimumSystemVersion: Version?
+        /// Maximum macOS version the item supports, if stated
+        /// (enclosure attribute or `<sparkle:maximumSystemVersion>`
+        /// element). Sparkle refuses to offer an item to a Mac
+        /// running a newer macOS than this, so the decision must
+        /// honour it too — offering it would be a dead end.
+        /// Nil means "no ceiling stated".
+        public var maximumSystemVersion: Version?
         /// True when any enclosure of the item is a delta from
         /// another build (`sparkle:deltaFrom` present). Deltas are
         /// sparkle's business — the decision here is the same
@@ -194,6 +204,7 @@ public enum Appcast {
             self.length = nil
             self.edSignature = nil
             self.minimumSystemVersion = nil
+            self.maximumSystemVersion = nil
             self.isDelta = false
             self.publicationDate = nil
             self.releaseNotesLinks = [:]
@@ -275,13 +286,36 @@ public enum Appcast {
         }
         var skipped = 0
         var systemTooOld: (version: Version, minimumSystemVersion: Version)? = nil
+        // Sparkle decides by build number (`sparkle:version`
+        // against CFBundleVersion), not by the display version:
+        // an item whose short version is newer but whose build
+        // is not newer than the running build is one Sparkle
+        // will refuse to offer. Never advertise it here either.
+        // An item with no build stated falls back to its display
+        // version, as Sparkle does.
+        let runningBuild = currentBuild.map(Version.init)
         for item in sorted {
+            let effectiveBuild = item.build.isEmpty ? item.version : item.buildVersion
+            let buildIsNewer: Bool
+            if let runningBuild, runningBuild.isValid {
+                guard effectiveBuild.isValid else {
+                    // A build Sparkle cannot compare can never
+                    // be offered; count it only if it otherwise
+                    // looked newer, so diagnostics stay honest.
+                    if item.version > currentVersion { skipped += 1 }
+                    continue
+                }
+                buildIsNewer = effectiveBuild > runningBuild
+            } else {
+                buildIsNewer = true
+            }
             let isNewer: Bool
             if item.version > currentVersion {
-                isNewer = true
-            } else if item.version == currentVersion,
-                      let currentBuild, item.buildVersion > Version(currentBuild) {
-                isNewer = true
+                isNewer = buildIsNewer
+            } else if item.version == currentVersion {
+                isNewer = buildIsNewer
+                    && (runningBuild?.isValid == true
+                        || effectiveBuild > currentVersion)
             } else {
                 isNewer = false
             }
@@ -298,7 +332,29 @@ public enum Appcast {
             // Signed only, before the system-version check: an
             // unsigned item is ineligible for the signature
             // reason, and must not be reported as system-blocked.
-            guard item.edSignature != nil else { skipped += 1; continue }
+            // An empty/whitespace signature is not a signature —
+            // `sparkle:edSignature=""` in a hand-edited feed used
+            // to count as signed here while Sparkle refused it.
+            let signature = item.edSignature?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let signature, !signature.isEmpty else {
+                skipped += 1
+                continue
+            }
+            if let maximum = item.maximumSystemVersion {
+                guard maximum.isValid else {
+                    // An unparseable ceiling must not install on
+                    // an unknown OS — skip it, do not guess.
+                    skipped += 1
+                    continue
+                }
+                if runningSystemVersion > maximum {
+                    // This Mac's macOS is newer than the item
+                    // supports; Sparkle will not offer it.
+                    skipped += 1
+                    continue
+                }
+            }
             guard let minimum = item.minimumSystemVersion else {
                 // No requirement stated: eligible.
                 return (item, skipped, systemTooOld)
@@ -345,6 +401,7 @@ private final class AppcastParser: NSObject, XMLParserDelegate {
     private var enclosureSignature: String?
     private var enclosureLength: Int64?
     private var enclosureMinimumSystemVersion: String?
+    private var enclosureMaximumSystemVersion: String?
     private var enclosureIsDelta = false
     /// Whether the CHOSEN enclosure (above) is itself a
     /// delta. A delta-first feed used to win by order — the
@@ -353,6 +410,7 @@ private final class AppcastParser: NSObject, XMLParserDelegate {
     /// replaces a provisional delta choice, whatever the order.
     private var chosenEnclosureIsDelta = false
     private var minimumSystemVersionElement: String?
+    private var maximumSystemVersionElement: String?
     private var releaseNotesLinks: [String: URL] = [:]
     private var descriptionNotes: String?
     private var publicationDate: Date?
@@ -370,7 +428,7 @@ private final class AppcastParser: NSObject, XMLParserDelegate {
     /// "Text <b>bold</b> more" became only "more".
     private static let textElements: Set<String> = [
         "title", "sparkle:releaseNotesLink", "sparkle:minimumSystemVersion",
-        "description", "pubDate"
+        "sparkle:maximumSystemVersion", "description", "pubDate"
     ]
     /// Open text-consuming elements. > 0 while inside one (e.g.
     /// Inside a <description> with nested markup) — a nested
@@ -426,9 +484,11 @@ private final class AppcastParser: NSObject, XMLParserDelegate {
             enclosureSignature = nil
             enclosureLength = nil
             enclosureMinimumSystemVersion = nil
+            enclosureMaximumSystemVersion = nil
             enclosureIsDelta = false
             chosenEnclosureIsDelta = false
             minimumSystemVersionElement = nil
+            maximumSystemVersionElement = nil
             releaseNotesLinks = [:]
             descriptionNotes = nil
             publicationDate = nil
@@ -462,6 +522,7 @@ private final class AppcastParser: NSObject, XMLParserDelegate {
                 enclosureSignature = attributeDict["sparkle:edSignature"]
                 enclosureLength = attributeDict["length"].flatMap(Int64.init)
                 enclosureMinimumSystemVersion = attributeDict["sparkle:minimumSystemVersion"]
+                enclosureMaximumSystemVersion = attributeDict["sparkle:maximumSystemVersion"]
                 chosenEnclosureIsDelta = isDelta
             }
         case "sparkle:releaseNotesLink":
@@ -521,6 +582,8 @@ private final class AppcastParser: NSObject, XMLParserDelegate {
             pendingReleaseNotesLanguage = nil
         case "sparkle:minimumSystemVersion":
             minimumSystemVersionElement = text
+        case "sparkle:maximumSystemVersion":
+            maximumSystemVersionElement = text
         case "description":
             if descriptionNotes == nil { descriptionNotes = text.isEmpty ? nil : text }
         case "pubDate":
@@ -564,7 +627,10 @@ private final class AppcastParser: NSObject, XMLParserDelegate {
             build: enclosureVersion ?? "",
             downloadURL: url)
         item.length = enclosureLength
-        item.edSignature = enclosureSignature
+        // An empty signature attribute is no signature at all.
+        let signature = enclosureSignature?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        item.edSignature = (signature?.isEmpty == false) ? signature : nil
         item.isDelta = enclosureIsDelta
         item.publicationDate = publicationDate
         item.releaseNotesLinks = releaseNotesLinks
@@ -572,6 +638,10 @@ private final class AppcastParser: NSObject, XMLParserDelegate {
         let minimumRaw = enclosureMinimumSystemVersion ?? minimumSystemVersionElement
         if let minimumRaw, !minimumRaw.isEmpty {
             item.minimumSystemVersion = Appcast.Version(minimumRaw)
+        }
+        let maximumRaw = enclosureMaximumSystemVersion ?? maximumSystemVersionElement
+        if let maximumRaw, !maximumRaw.isEmpty {
+            item.maximumSystemVersion = Appcast.Version(maximumRaw)
         }
         items.append(item)
     }

@@ -24,12 +24,12 @@ assignees: ""
 
 - macOS version:
 - Mac model:
-- NotchDesk version (Settings → About):
+- NotchDesk version (shown at the bottom of the Settings tab):
 
 ## Screenshots
 
 <!-- If the problem is visual, attach a screenshot or screen recording.
-     Please do not include private clipboard contents or notes. -->
+     Please do not include private clipboard contents or shelf files. -->
 
 ## Anything else
 

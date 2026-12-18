@@ -2,15 +2,17 @@ import SwiftUI
 
 /// Advanced, detailed system stats.
 struct StatsView: View {
-    // Only metrics observed: observing AppState re-rendered the
-    // whole stats list on any app-state publish. showPerCore is
-    // read fresh each time the tab is created.
+    // Metrics + settings observed: observing AppState
+    // re-rendered the whole stats list on any app-state
+    // publish. Settings is observed so the per-core toggle
+    // takes effect immediately, without a tab switch (the old
+    // captured Bool only refreshed when the tab was recreated).
     @ObservedObject var metrics: SystemMetricsService
-    var showPerCore: Bool
+    @ObservedObject var settings: SettingsStore
 
     init(appState: AppState) {
         self.metrics = appState.metrics
-        self.showPerCore = appState.settings.showPerCore
+        self.settings = appState.settings
     }
 
     var body: some View {
@@ -44,9 +46,9 @@ struct StatsView: View {
                 detail("User", StatsFormat.percent(m.cpuUserPercent))
                 detail("System", StatsFormat.percent(m.cpuSystemPercent))
                 detail("Idle", StatsFormat.percent(m.cpuIdlePercent))
-                detail("Cores", "\(m.coreCount)")
+                detail("Cores", m.coreCount > 0 ? "\(m.coreCount)" : "—")
             }
-            if showPerCore, !m.perCorePercent.isEmpty {
+            if settings.showPerCore, !m.perCorePercent.isEmpty {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 64), spacing: 8)],
                           alignment: .leading, spacing: 8) {
                     ForEach(Array(m.perCorePercent.enumerated()), id: \.offset) { index, value in
@@ -115,7 +117,7 @@ struct StatsView: View {
                    design > 0 {
                     detail("Capacity", "\(full) / \(design) mAh")
                     detail("Vs design (raw)",
-                           "\(Int((Double(full) / Double(design) * 100).rounded()))%")
+                           "\(Int(min(999, max(0, Double(full) / Double(design) * 100)).rounded()))%")
                 }
                 if let temp = m.batteryTemperatureC {
                     detail("Temperature", String(format: "%.1f °C", temp))
@@ -174,13 +176,16 @@ struct StatsView: View {
     // MARK: Pieces
 
     private func percentOf(_ part: Double?, _ total: Double?) -> Double? {
-        guard let part, let total, total > 0 else { return nil }
-        return min(100, part / total * 100)
+        guard let part, let total, part.isFinite, total > 0 else { return nil }
+        return min(100, max(0, part / total * 100))
     }
 
     private func sectionTitle(_ title: String, value: String) -> some View {
         HStack {
-            Text(title.uppercased())
+            // Exact casing as named ("CPU Usage", "RAM Usage",
+            // "Battery Usage", "Storage", "Network Speed") —
+            // no uppercased() transform.
+            Text(title)
                 .font(.system(size: 10, weight: .semibold))
                 .tracking(0.6)
                 .foregroundStyle(DesignTokens.tertiaryText)
@@ -208,18 +213,20 @@ struct StatsView: View {
     private func bar(_ percent: Double?, height: CGFloat = 7) -> some View {
         // Scale transform instead of GeometryReader: no layout pass
         // per bar (there are ~15) on every metrics publish/scroll frame.
-        Capsule().fill(Color(red: 0.20, green: 0.20, blue: 0.21))
+        let clamped = (percent?.isFinite == true)
+            ? min(100, max(0, percent ?? 0)) : 0
+        return Capsule().fill(Color(red: 0.20, green: 0.20, blue: 0.21))
             .overlay(alignment: .leading) {
                 Capsule()
                     .fill(barColor(percent))
-                    .scaleEffect(x: CGFloat(min(100, max(0, percent ?? 0))) / 100,
+                    .scaleEffect(x: CGFloat(clamped) / 100,
                                  y: 1, anchor: .leading)
             }
             .frame(height: height)
     }
 
     private func barColor(_ percent: Double?) -> Color {
-        guard let percent else { return .white.opacity(0.25) }
+        guard let percent, percent.isFinite else { return .white.opacity(0.25) }
         if percent >= 90 { return .red }
         if percent >= 70 { return .orange }
         return DesignTokens.spotifyGreen

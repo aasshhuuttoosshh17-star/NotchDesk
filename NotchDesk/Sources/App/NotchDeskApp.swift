@@ -127,21 +127,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
     /// (the drop saves without switching tabs, so this is the
     /// only feedback that it landed). Clears itself.
     @Published var shelfToast: String?
-    private var shelfToastWork: DispatchWorkItem?
-
-    func showShelfToast(count: Int) {
-        shelfToastWork?.cancel()
-        shelfToast = count == 1
-            ? "Saved to Shelf"
-            : "Saved \(count) files to Shelf"
-        let work = DispatchWorkItem { [weak self] in
-            self?.shelfToast = nil
-            self?.shelfToastWork = nil
-        }
-        shelfToastWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8,
-                                      execute: work)
-    }
     /// Fixed expanded size: height is always DesignTokens.panelHeight
     /// (305) for every tab, so switching tabs never resizes.
     @Published var expandedPanelSize = CGSize(width: 560,
@@ -153,20 +138,59 @@ final class AppState: ObservableObject, @unchecked Sendable {
             DesignTokens.panelMaxWidth)
     }
     @Published var hotkeyConflictLines: [String] = []
+    /// Launch-at-login status the Settings toggle alone cannot
+    /// express: waiting for approval in System Settings, or a
+    /// registration failure. Nil when the toggle simply matches
+    /// SMAppService's status.
+    @Published private(set) var launchAtLoginMessage: String?
     /// App that was frontmost before the panel took key status, so
     /// paste-a-clip can return focus to it.
     private(set) var previousApp: NSRunningApplication?
 
     private var cancellables = Set<AnyCancellable>()
+    private var applyScheduled = false
+    /// Last collapseOnOutsideClick value the panel's monitor
+    /// was installed for, so a change while expanded can
+    /// reinstall/remove the monitor immediately.
+    private var lastOutsideClickSetting: Bool?
+    /// Last showWeather value applied, so applySettings only
+    /// fetches on the off→on transition while visible — not
+    /// on every unrelated settings change, and not right
+    /// after delete-all cleared the weather cache.
+    private var lastWeatherSetting: Bool?
+    /// Set when applyLaunchAtLogin reverts the toggle after a
+    /// failure: the re-apply that revert triggers must not
+    /// clear the failure message it just set. Holds the
+    /// reverted value, so a genuine new toggle to the other
+    /// value is still applied instead of swallowed.
+    private var preserveLaunchMessageForValue: Bool?
 
     init() {
         updates = UpdateService(settings: settings)
         clips.maxItems = settings.clipMaxItems
         DesignTokens.userReduceMotion = settings.reduceMotion
 
+        // Live-apply, immediately. objectWillChange fires
+        // before the new value lands, so the work is deferred
+        // one runloop turn (coalesced — a reset sets ~25
+        // properties) and then: republish so views that read
+        // appState.settings.* (appearance, clock, date,
+        // weather, artwork, lyrics, launcher) re-render without
+        // a tab switch, and applySettings() for the service
+        // side. The old 0.3s debounce made every toggle feel
+        // laggy and left those views stale until some unrelated
+        // publish happened by.
         settings.objectWillChange
-            .debounce(for: .seconds(0.3), scheduler: RunLoop.main)
-            .sink { [weak self] _ in self?.applySettings() }
+            .sink { [weak self] _ in
+                guard let self, !self.applyScheduled else { return }
+                self.applyScheduled = true
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.applyScheduled = false
+                    self.objectWillChange.send()
+                    self.applySettings()
+                }
+            }
             .store(in: &cancellables)
         media.$track
             .sink { [weak self] track in self?.lyrics.trackChanged(track) }
@@ -189,17 +213,31 @@ final class AppState: ObservableObject, @unchecked Sendable {
     /// Hover peek: time + weather + Spotify only. Never the full panel.
     func showHover() {
         guard panelState == .collapsed else { return }
+        // No screen, no commit: NotchPanel.showHover() bails
+        // when targetScreen() is nil, so committing .hover
+        // here would desync AppState from the window (state
+        // says peek open, nothing on screen, hover watchdog
+        // never started to close it).
+        guard let notchPanel, notchPanel.hasTargetScreen else { return }
         collapseWork?.cancel()
         isCollapsing = false
         contentShown = false
         panelState = .hover
-        notchPanel?.showHover()
+        notchPanel.showHover()
         revealContent()
         media.setPanelExpanded(true, musicVisible: true)
         if settings.showWeather { weather.refreshIfStale() }
     }
 
     func expandPanel() {
+        // Same desync guard as showHover: if there is no
+        // screen to expand onto, do not commit .expanded
+        // (NotchPanel.expand() would bail and leave AppState
+        // believing a panel is open that is not). Already
+        // expanded is exempt — nothing new is committed.
+        if panelState != .expanded {
+            guard let notchPanel, notchPanel.hasTargetScreen else { return }
+        }
         collapseWork?.cancel()
         isCollapsing = false
         if !panelVisible {
@@ -253,6 +291,10 @@ final class AppState: ObservableObject, @unchecked Sendable {
     /// stuck invisible under the cursor.
     func cancelCollapse() {
         guard isCollapsing else { return }
+        // No screen to spring back onto: let the collapse
+        // finish rather than committing contentShown over a
+        // window that is not there.
+        guard notchPanel?.hasTargetScreen == true else { return }
         collapseWork?.cancel()
         isCollapsing = false
         if panelVisible { notchPanel?.expand() }
@@ -294,23 +336,88 @@ final class AppState: ObservableObject, @unchecked Sendable {
         if panelVisible, tab == .stats {
             metrics.start(refreshSeconds: settings.statsRefreshSeconds)
         }
+        // Weather/lyrics enablement applies now, not on the
+        // next hover/tab switch: turning weather on while the
+        // peek or panel is up fetches immediately; lyrics
+        // start/stop with the toggle (Home visibility still
+        // gates fetching). Artwork, appearance, clock, date
+        // and launcher are view-side and re-render from the
+        // settings republish in init's sink.
+        if settings.showWeather, lastWeatherSetting != true,
+           panelState != .collapsed {
+            weather.refreshIfStale()
+        }
+        lastWeatherSetting = settings.showWeather
+        lyrics.setActive(panelVisible && tab == .home && settings.showLyrics)
+        // Outside-click monitor: NotchPanel installs it on
+        // expand from the setting at that moment, so toggling
+        // it while expanded used to do nothing until the next
+        // expand (off kept collapsing, on never started).
+        // Re-running expand() reinstalls/removes the monitor
+        // for the new value; contentShown is untouched, so
+        // there is no reveal replay.
+        if lastOutsideClickSetting != settings.collapseOnOutsideClick {
+            let changed = lastOutsideClickSetting != nil
+            lastOutsideClickSetting = settings.collapseOnOutsideClick
+            if changed, panelVisible {
+                notchPanel?.expand()
+            }
+        }
         notchPanel?.reposition()
         applyLaunchAtLogin()
         updates.applyAutomaticChecksSetting()
     }
 
+    /// Launch at login, reflecting SMAppService's real status
+    /// — including requiresApproval — instead of swallowing
+    /// failures and leaving the toggle claiming whatever the
+    /// user last tapped. Called from applySettings, which
+    /// AppDelegate runs at launch, so the setting is
+    /// re-applied (and re-checked) every launch.
     private func applyLaunchAtLogin() {
-        do {
-            if settings.launchAtLogin {
-                if SMAppService.mainApp.status != .enabled {
-                    try SMAppService.mainApp.register()
+        if let preserved = preserveLaunchMessageForValue {
+            preserveLaunchMessageForValue = nil
+            if preserved == settings.launchAtLogin { return }
+        }
+        let service = SMAppService.mainApp
+        if settings.launchAtLogin {
+            switch service.status {
+            case .enabled:
+                launchAtLoginMessage = nil
+            case .requiresApproval:
+                launchAtLoginMessage =
+                    "Launch at login needs your approval in System Settings → General → Login Items."
+            default:
+                do {
+                    try service.register()
+                    launchAtLoginMessage = service.status == .requiresApproval
+                        ? "Launch at login needs your approval in System Settings → General → Login Items."
+                        : nil
+                } catch {
+                    // Shown, not swallowed — and the toggle is
+                    // reverted so it reflects reality (unsigned/
+                    // dev builds land here).
+                    launchAtLoginMessage =
+                        "Launch at login couldn't be turned on: \(error.localizedDescription)"
+                    preserveLaunchMessageForValue = false
+                    settings.launchAtLogin = false
                 }
-            } else if SMAppService.mainApp.status == .enabled {
-                try SMAppService.mainApp.unregister()
             }
-        } catch {
-            // Unsigned/dev builds cannot register; the toggle stays as
-            // the user set it and registration retries on next change.
+        } else {
+            switch service.status {
+            case .enabled, .requiresApproval:
+                do {
+                    try service.unregister()
+                    launchAtLoginMessage = nil
+                } catch {
+                    launchAtLoginMessage =
+                        "Launch at login couldn't be turned off: \(error.localizedDescription)"
+                    preserveLaunchMessageForValue = true
+                    settings.launchAtLogin = true
+                }
+            default:
+                launchAtLoginMessage = nil
+            }
         }
     }
 
@@ -319,16 +426,46 @@ final class AppState: ObservableObject, @unchecked Sendable {
             hotkeyConflictLines = []
             return
         }
-        hotkeyConflictLines = HotkeyManager.Action.allCases
+        var lines = HotkeyManager.Action.allCases
             .filter { manager.failedActions.contains($0) }
             .map { "\(manager.shortcut(for: $0).description) (\($0.title)) could not be registered — another app may already use it." }
+        if let error = manager.lastRebindError {
+            lines.append(error)
+        }
+        hotkeyConflictLines = lines
+    }
+
+    /// Settings → Reset settings. Complete: defaults, the
+    /// update last-check (persisted and in-memory), live
+    /// re-apply, and hotkeys re-registered from the reset
+    /// bindings with conflicts refreshed — the old button
+    /// reset the values but left the old hotkeys bound.
+    func resetSettings() {
+        settings.resetToDefaults()
+        // A reset is not a weather toggle-on: don't fetch
+        // until the next hover/expand.
+        lastWeatherSetting = settings.showWeather
+        updates.resetLastCheck()
+        applySettings()
+        hotkeyManager?.registerDefaults()
+        refreshHotkeyConflicts()
     }
 
     func deleteAllData() {
         clips.deleteAll()
         shelf.clearAll()
+        clipboardEditorPending = false
+        shelfToast = nil
         settings.resetToDefaults()
+        lastWeatherSetting = settings.showWeather
+        updates.resetLastCheck()
+        weather.clearAll()
+        lyrics.clearCache()
+        // Artwork/lyrics/weather responses cached by URLSession.
+        URLCache.shared.removeAllCachedResponses()
+        lyrics.setActive(false)
         applySettings()
         hotkeyManager?.registerDefaults()
+        refreshHotkeyConflicts()
     }
 }

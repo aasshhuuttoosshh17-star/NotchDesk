@@ -12,9 +12,11 @@ struct ClipsView: View {
     @State private var renameText = ""
     @State private var copiedID: UUID?
     /// "Save new text" editor: the button and the input row swap
-    /// in the same place at the top of the tab.
-    @State private var editing = false
-    @State private var draft = ""
+    /// in the same place at the top of the tab. The draft and
+    /// open/closed state live in the service
+    /// (`clips.editorDraft` / `clips.editorOpen`), not here, so
+    /// a half-typed draft survives switching tabs — this view
+    /// is recreated on every tab switch.
     @FocusState private var inputFocused: Bool
 
     init(appState: AppState) {
@@ -24,10 +26,15 @@ struct ClipsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if editing {
+            if clips.editorOpen {
                 editorRow
             } else {
                 saveNewTextButton
+            }
+            if let loadError = clips.loadError {
+                Text(loadError)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.orange)
             }
             if let message = clips.lastMessage {
                 Text(message)
@@ -40,7 +47,10 @@ struct ClipsView: View {
                 // Fills the fixed panel height; long lists scroll.
                 PanelScroll {
                     LazyVStack(spacing: 8) {
-                        ForEach(clips.clips) { clip in
+                        // Pinned first, as `sorted` defines — the
+                        // raw storage order put pinned clips
+                        // wherever they happened to be saved.
+                        ForEach(clips.sorted) { clip in
                             row(clip)
                         }
                     }
@@ -49,19 +59,37 @@ struct ClipsView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .onAppear { consumeEditorRequest() }
+        .onAppear {
+            consumeEditorRequest()
+            // Returning to the tab with the editor still open
+            // (draft preserved in the service): refocus it.
+            if clips.editorOpen {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                    inputFocused = true
+                }
+            }
+        }
         .onChange(of: appState.clipboardEditorPending) { _, pending in
             if pending { consumeEditorRequest() }
         }
+        .onDisappear {
+            // Never leave the panel modal-pinned by an alert
+            // whose view went away.
+            if renaming != nil { appState.modalPinned = false }
+        }
         .alert("Rename saved text", isPresented: Binding(
             get: { renaming != nil },
-            set: { if !$0 { renaming = nil } })) {
+            set: { if !$0 { renaming = nil; appState.modalPinned = false } })) {
             TextField("Title", text: $renameText)
             Button("Save") {
                 if let clip = renaming { clips.rename(clip, title: renameText) }
                 renaming = nil
+                appState.modalPinned = false
             }
-            Button("Cancel", role: .cancel) { renaming = nil }
+            Button("Cancel", role: .cancel) {
+                renaming = nil
+                appState.modalPinned = false
+            }
         }
     }
 
@@ -98,7 +126,7 @@ struct ClipsView: View {
     /// Esc cancels.
     private var editorRow: some View {
         HStack(alignment: .bottom, spacing: 8) {
-            TextField("Type or paste text…", text: $draft, axis: .vertical)
+            TextField("Type or paste text…", text: $clips.editorDraft, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(.system(size: 13))
                 .foregroundStyle(.white)
@@ -138,19 +166,25 @@ struct ClipsView: View {
                     .contentShape(Capsule())
             }
             .buttonStyle(.plain)
-            .disabled(trimmedDraft.isEmpty)
-            .opacity(trimmedDraft.isEmpty ? 0.45 : 1)
+            .disabled(draftIsBlank)
+            .opacity(draftIsBlank ? 0.45 : 1)
             .keyboardShortcut(.return, modifiers: .command)
             .help("Save (⌘Return)")
         }
     }
 
     private var trimmedDraft: String {
-        draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        clips.editorDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Per-render blank check without trimming a potentially
+    /// huge draft on every keystroke.
+    private var draftIsBlank: Bool {
+        !clips.editorDraft.contains(where: { !$0.isWhitespace })
     }
 
     private func startEditing() {
-        withAnimation(DesignTokens.panelAnimation) { editing = true }
+        withAnimation(DesignTokens.panelAnimation) { clips.editorOpen = true }
         // Focus after the row is in the hierarchy (and after the
         // panel has taken key status on the hotkey path).
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
@@ -161,16 +195,37 @@ struct ClipsView: View {
     private func saveDraft() {
         let text = trimmedDraft
         guard !text.isEmpty else { return }
-        clips.add(text: text)
-        draft = ""
+        // On a disk-write failure keep the editor open with the
+        // draft intact (the error shows above the list) instead
+        // of closing as if it saved; pressing Save again retries.
+        guard clips.add(text: text) != .failed else { return }
+        clips.editorDraft = ""
         inputFocused = false
-        withAnimation(DesignTokens.panelAnimation) { editing = false }
+        withAnimation(DesignTokens.panelAnimation) { clips.editorOpen = false }
     }
 
     private func cancelEditing() {
-        draft = ""
+        clips.editorDraft = ""
         inputFocused = false
-        withAnimation(DesignTokens.panelAnimation) { editing = false }
+        withAnimation(DesignTokens.panelAnimation) { clips.editorOpen = false }
+    }
+
+    /// Rename alert, modal-pinned so an outside click in the
+    /// alert can't collapse the panel underneath it.
+    private func presentRename(_ clip: SavedClipsService.Clip) {
+        renameText = clip.title
+        appState.modalPinned = true
+        renaming = clip
+    }
+
+    /// Paste only collapses the panel after the service has
+    /// verified the previous app is frontmost and posted ⌘V.
+    /// On failure the panel stays open showing why (copied
+    /// only), instead of collapsing over the message.
+    private func pasteClip(_ clip: SavedClipsService.Clip) {
+        clips.paste(clip, previousApp: appState.previousApp) { pasted in
+            if pasted { appState.collapsePanel() }
+        }
     }
 
     /// Hotkey / menu asked for the editor: open it focused,
@@ -220,8 +275,7 @@ struct ClipsView: View {
                 clips.togglePin(clip)
             }
             rowButton("pencil", help: "Rename") {
-                renameText = clip.title
-                renaming = clip
+                presentRename(clip)
             }
             rowButton("trash", help: "Delete") { clips.delete(clip) }
         }
@@ -230,13 +284,10 @@ struct ClipsView: View {
         .contentShape(Rectangle())
         .onTapGesture { use(clip) }
         .contextMenu {
-            Button("Copy") { clips.copy(clip); flash(clip) }
-            Button("Paste into previous app") {
-                clips.paste(clip, previousApp: appState.previousApp)
-                appState.collapsePanel()
-            }
+            Button("Copy") { if clips.copy(clip) { flash(clip) } }
+            Button("Paste into previous app") { pasteClip(clip) }
             Button(clip.pinned ? "Unpin" : "Pin") { clips.togglePin(clip) }
-            Button("Rename") { renameText = clip.title; renaming = clip }
+            Button("Rename") { presentRename(clip) }
             Divider()
             Button("Delete", role: .destructive) { clips.delete(clip) }
         }
@@ -251,15 +302,14 @@ struct ClipsView: View {
 
     private func use(_ clip: SavedClipsService.Clip) {
         if appState.settings.clipClickAction == "paste" {
-            clips.paste(clip, previousApp: appState.previousApp)
-            appState.collapsePanel()
-        } else {
-            clips.copy(clip)
+            pasteClip(clip)
+        } else if clips.copy(clip) {
             flash(clip)
             if appState.settings.collapseAfterCopy {
                 appState.collapsePanel()
             }
         }
+        // Copy failure: stay open so the message is visible.
     }
 
     private func flash(_ clip: SavedClipsService.Clip) {

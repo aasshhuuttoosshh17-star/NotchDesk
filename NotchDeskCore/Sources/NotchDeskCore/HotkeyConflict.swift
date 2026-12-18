@@ -40,8 +40,33 @@ public struct HotkeyConflict: Sendable {
         public init(command: Bool = false, option: Bool = false, control: Bool = false,
                     shift: Bool = false, key: String) {
             self.command = command; self.option = option; self.control = control
-            self.shift = shift; self.key = key.lowercased()
+            self.shift = shift
+            self.key = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         }
+
+        /// Keys the app can actually register (the Carbon keycode
+        /// table in HotkeyManager). Anything else — a hand-edited
+        /// defaults value, a future key name — is invalid and must
+        /// fall back to the default, never register as some other
+        /// key. Keep in sync with HotkeyManager.keyCode(for:).
+        public static let knownKeys: Set<String> = {
+            var keys: Set<String> = [
+                "space", "return", "tab", "delete", "escape",
+                "left", "right", "down", "up",
+                "=", "-", "[", "]", "'", ";", "\\", ",", ".", "/", "`",
+            ]
+            for letter in "abcdefghijklmnopqrstuvwxyz" { keys.insert(String(letter)) }
+            for digit in "0123456789" { keys.insert(String(digit)) }
+            for number in 1...12 { keys.insert("f\(number)") }
+            return keys
+        }()
+
+        public var isKnownKey: Bool { Self.knownKeys.contains(key) }
+
+        /// ⌘, ⌥ or ⌃ is required. Shift alone is not a modifier
+        /// for this purpose — ⇧A is just typing a capital letter,
+        /// and registering it would steal normal typing.
+        public var hasRequiredModifier: Bool { command || option || control }
 
         /// Stable string form, e.g. "option+shift:1", as persisted
         /// by SettingsStore. A shortcut with no modifiers encodes
@@ -106,24 +131,32 @@ public struct HotkeyConflict: Sendable {
         case ok
         case conflictsWithSystem(String)
         case conflictsWithExisting(String)
-        /// A shortcut with no modifier at all. The recorder
-        /// and the workspace editor both reject these before
-        /// calling check, but the shared gate now rejects them
-        /// too, so no future caller can register a bare key that
+        /// A shortcut with no ⌘/⌥/⌃ modifier (bare key, or
+        /// shift-only). The recorder rejects these before
+        /// calling check, but the shared gate rejects them
+        /// too, so no future caller can register a key that
         /// steals normal typing.
         case needsModifier
+        /// A key name the app has no keycode for. Registering it
+        /// would either fail or silently bind a different key.
+        case unknownKey
     }
 
     public static func check(_ proposed: Shortcut, existing: [String: Shortcut]) -> Verdict {
         // Checked first — a bare key matches nothing
-        // reserved, so without this it returned.ok.
-        guard proposed.command || proposed.option || proposed.control || proposed.shift else {
+        // reserved, so without this it returned .ok.
+        guard proposed.hasRequiredModifier else {
             return .needsModifier
+        }
+        guard proposed.isKnownKey else {
+            return .unknownKey
         }
         for (reservedShortcut, owner) in reserved where reservedShortcut == proposed {
             return .conflictsWithSystem(owner)
         }
-        for (action, shortcut) in existing where shortcut == proposed {
+        // Sorted so the named owner is deterministic when more
+        // than one existing shortcut somehow matches.
+        for action in existing.keys.sorted() where existing[action] == proposed {
             return .conflictsWithExisting(action)
         }
         return .ok

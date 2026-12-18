@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import Combine
 import Foundation
+import ImageIO
 
 /// Spotify controls via AppleScript.
 ///
@@ -10,7 +11,12 @@ import Foundation
 /// `tell application "Spotify"` launches Spotify, so every script guards
 /// `is running`; NSAppleScript must run on the main thread;
 /// `com.spotify.client.PlaybackStateChanged` is a re-query hint, never
-/// the source of truth; repeat is boolean-only (no repeat-one).
+/// the source of truth. Polling runs only while music is on screen
+/// (hover peek or Home tab) — collapsed or on other tabs there is no
+/// timer and no query, so no Automation prompt can appear at launch;
+/// the first query happens on first hover/expand. Command
+/// confirmations are the one exception: they re-query once even if
+/// the panel has since collapsed.
 final class MediaService: ObservableObject, @unchecked Sendable {
     struct Track: Equatable, Sendable {
         var id: String
@@ -22,11 +28,6 @@ final class MediaService: ObservableObject, @unchecked Sendable {
         var durationSeconds: Double
         var sampledAt: Date
         var artworkURL: URL?
-        var volume: Int          // Spotify's own volume, 0...100
-        var shuffling: Bool
-        var repeating: Bool
-        var shuffleEnabled: Bool
-        var repeatEnabled: Bool
     }
 
     enum Permission: Equatable { case unknown, granted, denied, notDetermined }
@@ -54,22 +55,35 @@ final class MediaService: ObservableObject, @unchecked Sendable {
     private var pollSeconds = 1
     private var panelExpanded = false
     /// True only while music is actually on screen (hover peek
-    /// or Home tab). On other tabs the AppleScript poll — which
-    /// runs synchronously on the main thread — slows right down
-    /// so it cannot hitch Stats/Settings scrolling every second;
-    /// the distributed notification still catches track changes.
+    /// or Home tab). Polling exists only in that state: collapsed
+    /// or on other tabs there is no timer at all, so the
+    /// synchronous main-thread AppleScript can never hitch
+    /// Stats/Settings scrolling or run while invisible. Showing
+    /// music again always re-queries (refresh-on-show), and the
+    /// distributed notification re-queries while visible.
     private var musicVisible = false
     private var querying = false
+    /// Mirrors Settings → Show album artwork. Seeded from the
+    /// persisted setting and kept in sync by the now-playing
+    /// view; artwork is never fetched while it is off.
+    private var showArtwork = true
     private var artworkKey: String?
     private var artworkFetchingKey: String?
+    /// Key whose artwork fetch already failed: never retried on
+    /// every poll. Cleared when the track/key changes or the
+    /// artwork setting is toggled back on.
+    private var artworkFailedKey: String?
     private var debounceWork: DispatchWorkItem?
     private var emptyRetryDoneFor: String?
     /// Compiled once and reused: NSAppleScript(source:) recompiles the
     /// script on every call, which was a main-thread hitch every poll.
     private var compiledQuery: NSAppleScript?
     private var compiledQueryByID: NSAppleScript?
+    /// Fixed command bodies only (playpause/next/previous), capped:
+    /// parameterised commands (seek) are compiled fresh and never
+    /// stored, so this can never grow per seek position.
     private var compiledCommands: [String: NSAppleScript] = [:]
-    private var volumeWork: DispatchWorkItem?
+    private static let compiledCommandCap = 8
 
     private static let bundleID = "com.spotify.client"
     private static let separator = "\u{1F}"
@@ -116,44 +130,78 @@ final class MediaService: ObservableObject, @unchecked Sendable {
     init() {
         spotifyInstalled = Self.detectInstalled()
         spotifyRunning = spotifyIsRunning
+        // Same key SettingsStore persists; the view re-syncs this
+        // on appear, so a change made in Settings is picked up
+        // before the next artwork fetch either way.
+        showArtwork = UserDefaults.standard
+            .object(forKey: "nd.showArtwork") as? Bool ?? true
         DistributedNotificationCenter.default().addObserver(
             forName: Notification.Name("com.spotify.client.PlaybackStateChanged"),
             object: nil, queue: .main) { [weak self] _ in
-            self?.scheduleRefresh(delay: 0.15)
+            // Hint only while music is on screen. Hidden, this
+            // must not query: refresh-on-show covers the return.
+            guard let self, self.panelExpanded, self.musicVisible
+            else { return }
+            self.scheduleRefresh(delay: 0.15)
         }
         let ws = NSWorkspace.shared.notificationCenter
         ws.addObserver(forName: NSWorkspace.didLaunchApplicationNotification,
                        object: nil, queue: .main) { [weak self] note in
-            if Self.isSpotify(note.userInfo?[NSWorkspace.applicationUserInfoKey]
-                              as? NSRunningApplication) {
-                self?.scheduleRefresh(delay: 0.5)
+            guard let self,
+                  Self.isSpotify(note.userInfo?[NSWorkspace.applicationUserInfoKey]
+                                 as? NSRunningApplication)
+            else { return }
+            if !self.spotifyRunning { self.spotifyRunning = true }
+            if !self.spotifyInstalled { self.spotifyInstalled = true }
+            if self.panelExpanded, self.musicVisible {
+                self.scheduleRefresh(delay: 0.5)
             }
         }
         ws.addObserver(forName: NSWorkspace.didTerminateApplicationNotification,
                        object: nil, queue: .main) { [weak self] note in
-            if Self.isSpotify(note.userInfo?[NSWorkspace.applicationUserInfoKey]
-                              as? NSRunningApplication) {
-                self?.track = nil
-                self?.artwork = nil
-                self?.artworkKey = nil
-                self?.spotifyRunning = false
-                self?.status = .notRunning
+            guard let self,
+                  Self.isSpotify(note.userInfo?[NSWorkspace.applicationUserInfoKey]
+                                 as? NSRunningApplication)
+            else { return }
+            self.clearTrackAndArtwork()
+            self.spotifyRunning = false
+            self.status = .notRunning
+        }
+    }
+
+    /// Keeps the artwork gate in sync with the setting. Turning
+    /// it off drops any fetched image; turning it back on clears
+    /// the failed-key record and loads for the current track.
+    func setShowArtwork(_ enabled: Bool) {
+        guard showArtwork != enabled else { return }
+        showArtwork = enabled
+        if enabled {
+            artworkFailedKey = nil
+            if panelExpanded, musicVisible, let track {
+                loadArtwork(for: track)
             }
+        } else {
+            clearArtwork()
         }
     }
 
     // MARK: - Polling lifecycle
 
+    /// Records the interval only. Deliberately no timer and no
+    /// query here: the first Spotify query (and any Automation
+    /// prompt it may trigger) waits for the first hover/expand
+    /// that actually shows music.
     func start(pollSeconds: Int) {
         self.pollSeconds = max(1, pollSeconds)
         restartTimer()
-        refresh()
     }
 
     func setPanelExpanded(_ expanded: Bool, musicVisible: Bool = true) {
         panelExpanded = expanded
         self.musicVisible = expanded && musicVisible
         restartTimer()
+        // Refresh-on-show is unconditional: whenever music becomes
+        // visible we re-query, whatever detection believes.
         // Deferred: refresh() runs AppleScript synchronously on the
         // main thread; doing it at hover/expand start hitched the
         // reveal animation. Cached track shows instantly, this
@@ -168,23 +216,13 @@ final class MediaService: ObservableObject, @unchecked Sendable {
 
     private func restartTimer() {
         pollTimer?.invalidate()
-        // Expanded: user's interval. Collapsed: slow safety net only
-        // while playing; notifications cover track changes.
-        let interval: TimeInterval
-        if panelExpanded && musicVisible {
-            interval = TimeInterval(pollSeconds)
-        } else if panelExpanded {
-            // Panel open but music not on screen (Stats, Settings…):
-            // slow safety net only.
-            interval = TimeInterval(max(5, pollSeconds))
-        } else if track?.isPlaying == true {
-            // Invisible: the distributed notification covers track
-            // changes instantly; this is only a slow safety net so
-            // AppleScript never hitches the main thread while hidden.
-            interval = 5
-        } else {
-            interval = 10
-        }
+        pollTimer = nil
+        // The poll exists only while music is on screen. Collapsed
+        // or on another tab: no timer, no query, full stop.
+        // Refresh-on-show and (while visible) the distributed
+        // notification cover every return to the music UI.
+        guard panelExpanded, musicVisible else { return }
+        let interval = TimeInterval(pollSeconds)
         let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             self?.refresh()
         }
@@ -193,9 +231,17 @@ final class MediaService: ObservableObject, @unchecked Sendable {
         pollTimer = timer
     }
 
-    private func scheduleRefresh(delay: TimeInterval) {
+    /// `allowWhenHidden` is only for command confirmations (and
+    /// retries belonging to one): a play/pause/seek issued from
+    /// the hotkey or menu while collapsed still confirms once.
+    /// Every other scheduled refresh is dropped if music is no
+    /// longer on screen when it fires.
+    private func scheduleRefresh(delay: TimeInterval,
+                                 allowWhenHidden: Bool = false) {
         debounceWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in self?.refresh() }
+        let work = DispatchWorkItem { [weak self] in
+            self?.refresh(allowWhenHidden: allowWhenHidden)
+        }
         debounceWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
@@ -217,7 +263,7 @@ final class MediaService: ObservableObject, @unchecked Sendable {
             set pstate to (player state as string)
             if pstate is "stopped" then return pstate
             set trk to current track
-            return pstate & delim & my strOf(id of trk) & delim & my strOf(name of trk) & delim & my strOf(artist of trk) & delim & my strOf(album of trk) & delim & my strOf(duration of trk) & delim & my strOf(player position) & delim & my strOf(artwork url of trk) & delim & my strOf(sound volume) & delim & my strOf(shuffling) & delim & my strOf(repeating)
+            return pstate & delim & my strOf(id of trk) & delim & my strOf(name of trk) & delim & my strOf(artist of trk) & delim & my strOf(album of trk) & delim & my strOf(duration of trk) & delim & my strOf(player position) & delim & my strOf(artwork url of trk)
         end tell
         """
 
@@ -225,7 +271,15 @@ final class MediaService: ObservableObject, @unchecked Sendable {
         .replacingOccurrences(of: "application \"Spotify\"",
                               with: "application id \"com.spotify.client\"")
 
-    func refresh() {
+    /// Field order in the query reply (indices are load-bearing):
+    /// 0 state, 1 id, 2 title, 3 artist, 4 album, 5 duration ms,
+    /// 6 position s, 7 artwork URL. Nothing after index 7.
+    func refresh(allowWhenHidden: Bool = false) {
+        // No query while music is off screen, except a command
+        // confirmation. This guard is about visibility only —
+        // detection still never gates the query itself.
+        guard allowWhenHidden || (panelExpanded && musicVisible)
+        else { return }
         guard !querying else { return }
         // Gated assignments: @Published fires on every assignment,
         // even an unchanged one, re-rendering every observer.
@@ -262,7 +316,7 @@ final class MediaService: ObservableObject, @unchecked Sendable {
             }
         }
         if let error {
-            handleScriptError(error)
+            handleScriptError(error, allowWhenHidden: allowWhenHidden)
             return
         }
         guard let result else { return }
@@ -273,9 +327,7 @@ final class MediaService: ObservableObject, @unchecked Sendable {
                 let installedNow = Self.detectInstalled()
                 if spotifyInstalled != installedNow { spotifyInstalled = installedNow }
             }
-            if track != nil { track = nil }
-            if artwork != nil { artwork = nil }
-            artworkKey = nil
+            clearTrackAndArtwork()
             let newStatus: Status = spotifyInstalled ? .notRunning : .notInstalled
             if status != newStatus { status = newStatus }
             return
@@ -285,42 +337,50 @@ final class MediaService: ObservableObject, @unchecked Sendable {
         if !spotifyRunning { spotifyRunning = true }
         if permission != .granted { permission = .granted }
         if value == "stopped" {
-            if track != nil { track = nil }
-            if artwork != nil { artwork = nil }
-            artworkKey = nil
+            clearTrackAndArtwork()
             if status != .notRunning { status = .notRunning }
             restartTimer()
             return
         }
         let parts = value.components(separatedBy: Self.separator)
-        guard parts.count >= 11 else { return }
+        guard parts.count >= 8 else { return }
         func num(_ s: String) -> Double {
-            Double(s.replacingOccurrences(of: ",", with: ".")) ?? 0
+            // Finite or zero: a malformed reply must never put
+            // NaN/inf into position maths downstream.
+            let parsed = Double(s.replacingOccurrences(of: ",", with: "."))
+                ?? 0
+            return parsed.isFinite ? parsed : 0
         }
         let title = parts[2]
         // Spotify sometimes returns empty metadata for a moment after a
         // track change. Retry once before blanking the UI.
         if title.isEmpty, parts[0] == "playing", emptyRetryDoneFor != parts[1] {
             emptyRetryDoneFor = parts[1]
-            scheduleRefresh(delay: 0.4)
+            scheduleRefresh(delay: 0.4, allowWhenHidden: allowWhenHidden)
             if track != nil { return }
         }
+        // Clamp in Double space: duration 0...7 days, position
+        // inside the duration. No Int conversion anywhere here.
+        let duration = min(max(num(parts[5]) / 1000.0, 0), 604_800)
+        let position = min(max(num(parts[6]), 0), duration)
         let newTrack = Track(
             id: parts[1],
             title: title.isEmpty ? "Unknown track" : title,
             artist: parts[3],
             album: parts[4],
             isPlaying: parts[0] == "playing",
-            positionSeconds: num(parts[6]),
-            durationSeconds: num(parts[5]) / 1000.0,
+            positionSeconds: position,
+            durationSeconds: duration,
             sampledAt: Date(),
-            artworkURL: URL(string: parts[7]),
-            volume: Int(num(parts[8])),
-            shuffling: parts[9] == "true",
-            repeating: parts[10] == "true",
-            shuffleEnabled: true,
-            repeatEnabled: true)
+            artworkURL: Self.validArtworkURL(parts[7]))
         let wasPlaying = track?.isPlaying
+        // Track changed: the previous artwork must not linger
+        // under the new title while the new image loads (same
+        // artwork URL = same image, so that case keeps it).
+        if let old = track, old.id != newTrack.id,
+           Self.artworkKey(for: newTrack) != artworkKey {
+            clearArtwork()
+        }
         // Publish only on a real change. Re-publishing an identical
         // track every poll re-rendered the whole panel each second;
         // progress between polls is interpolated in the view.
@@ -328,9 +388,7 @@ final class MediaService: ObservableObject, @unchecked Sendable {
            old.id == newTrack.id, old.title == newTrack.title,
            old.artist == newTrack.artist, old.album == newTrack.album,
            old.isPlaying == newTrack.isPlaying,
-           old.volume == newTrack.volume,
-           old.shuffling == newTrack.shuffling,
-           old.repeating == newTrack.repeating,
+           old.artworkURL == newTrack.artworkURL,
            abs(MediaService.interpolatedPosition(of: old, now: Date())
                - newTrack.positionSeconds) < 1.5 {
             // Keep the old sampledAt anchor; interpolation stays true.
@@ -343,12 +401,47 @@ final class MediaService: ObservableObject, @unchecked Sendable {
         if wasPlaying != newTrack.isPlaying { restartTimer() }
     }
 
-    private func handleScriptError(_ error: NSDictionary) {
+    /// Only https artwork is ever fetched. Anything else Spotify
+    /// might hand back (http, file, empty, malformed) is treated
+    /// as no artwork.
+    private static func validArtworkURL(_ raw: String) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let url = URL(string: trimmed),
+              url.scheme?.lowercased() == "https",
+              url.host != nil else { return nil }
+        return url
+    }
+
+    private static func artworkKey(for track: Track) -> String {
+        track.artworkURL?.absoluteString ?? track.id
+    }
+
+    /// Every artwork clear goes through here so the fetching and
+    /// failed keys can never be left stale by one path forgetting
+    /// them. An in-flight fetch for the old key is ignored on
+    /// completion because its key no longer matches.
+    private func clearArtwork() {
+        if artwork != nil { artwork = nil }
+        artworkKey = nil
+        artworkFetchingKey = nil
+        artworkFailedKey = nil
+    }
+
+    private func clearTrackAndArtwork() {
+        if track != nil { track = nil }
+        clearArtwork()
+    }
+
+    private func handleScriptError(_ error: NSDictionary,
+                                   allowWhenHidden: Bool = false) {
         let number = (error[NSAppleScript.errorNumber] as? NSNumber)?.intValue ?? 0
         let message = error[NSAppleScript.errorMessage] as? String ?? ""
         // Re-check ground truth at error time; never trust a stale flag.
-        spotifyRunning = spotifyIsRunning
-        spotifyInstalled = Self.detectInstalled() || spotifyRunning
+        let runningNow = spotifyIsRunning
+        if spotifyRunning != runningNow { spotifyRunning = runningNow }
+        let installedNow = Self.detectInstalled() || spotifyRunning
+        if spotifyInstalled != installedNow { spotifyInstalled = installedNow }
         switch number {
         case -1743:
             permission = .denied
@@ -361,9 +454,9 @@ final class MediaService: ObservableObject, @unchecked Sendable {
             // retry, and never report it as not installed.
             if spotifyRunning {
                 status = track == nil ? .unavailable("Spotify is running but didn't answer yet.") : .hasTrack
-                scheduleRefresh(delay: 0.6)
+                scheduleRefresh(delay: 0.6, allowWhenHidden: allowWhenHidden)
             } else {
-                track = nil
+                clearTrackAndArtwork()
                 status = spotifyInstalled ? .notRunning : .notInstalled
             }
         default:
@@ -402,7 +495,9 @@ final class MediaService: ObservableObject, @unchecked Sendable {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.permission = status == noErr ? .granted : .denied
-                if status == noErr { self.refresh() }
+                // Explicit user action in Settings: confirm once
+                // even though music is not on screen.
+                if status == noErr { self.refresh(allowWhenHidden: true) }
             }
         }
     }
@@ -415,9 +510,21 @@ final class MediaService: ObservableObject, @unchecked Sendable {
 
     // MARK: - Transport
 
-    private func command(_ body: String, failure: String) {
-        spotifyInstalled = Self.detectInstalled()
+    /// Runs one transport command. `cacheable` is only for the
+    /// fixed bodies (playpause/next/previous); parameterised
+    /// bodies (seek) compile fresh and are never stored. On any
+    /// failure the caller's optimistic update is rolled back via
+    /// `onFailure` and, unless permission is denied, an immediate
+    /// confirmation re-query replaces the optimistic state with
+    /// Spotify's truth. Success always confirms with one re-query,
+    /// even if the panel collapsed in the meantime.
+    private func command(_ body: String, failure: String,
+                         cacheable: Bool = true,
+                         onFailure: (() -> Void)? = nil) {
+        let installedNow = Self.detectInstalled()
+        if spotifyInstalled != installedNow { spotifyInstalled = installedNow }
         guard spotifyInstalled || spotifyIsRunning else {
+            onFailure?()
             lastError = "Spotify isn't installed on this Mac."
             return
         }
@@ -427,28 +534,52 @@ final class MediaService: ObservableObject, @unchecked Sendable {
             end if
             """
         let script: NSAppleScript
-        if let cached = compiledCommands[body] {
+        if cacheable, let cached = compiledCommands[body] {
             script = cached
         } else if let fresh = NSAppleScript(source: source) {
-            compiledCommands[body] = fresh
+            if cacheable {
+                if compiledCommands.count >= Self.compiledCommandCap {
+                    compiledCommands.removeAll()
+                }
+                compiledCommands[body] = fresh
+            }
             script = fresh
-        } else { return }
+        } else {
+            onFailure?()
+            lastError = failure
+            return
+        }
         var error: NSDictionary?
         _ = script.executeAndReturnError(&error)
         if let error {
-            handleScriptError(error)
-            if permission != .denied { lastError = failure }
+            handleScriptError(error, allowWhenHidden: true)
+            onFailure?()
+            if permission != .denied {
+                lastError = failure
+                scheduleRefresh(delay: 0.1, allowWhenHidden: true)
+            }
             return
         }
-        lastError = nil
-        scheduleRefresh(delay: 0.25)
+        if lastError != nil { lastError = nil }
+        scheduleRefresh(delay: 0.25, allowWhenHidden: true)
+    }
+
+    /// Rolls an optimistic track update back, but only if the
+    /// optimistic value is still what's showing (a newer track
+    /// from a confirmation query must never be clobbered).
+    private func rollback(to previous: Track, optimistic: Track) {
+        guard track == optimistic else { return }
+        track = previous
     }
 
     func togglePlayPause() {
-        if track == nil {
+        guard let previous = track else {
             // Nothing loaded: launching Spotify and pressing play is the
             // explicit user intent here, so this one may launch it.
-            spotifyInstalled = Self.detectInstalled()
+            let installedNow = Self.detectInstalled()
+            if spotifyInstalled != installedNow {
+                spotifyInstalled = installedNow
+            }
             guard spotifyInstalled || spotifyIsRunning else {
                 lastError = "Spotify isn't installed on this Mac."
                 return
@@ -456,100 +587,117 @@ final class MediaService: ObservableObject, @unchecked Sendable {
             let script = NSAppleScript(source: "tell application id \"com.spotify.client\" to play")
             var error: NSDictionary?
             _ = script?.executeAndReturnError(&error)
-            if let error { handleScriptError(error) }
-            scheduleRefresh(delay: 0.6)
+            if let error {
+                handleScriptError(error, allowWhenHidden: true)
+            }
+            scheduleRefresh(delay: 0.6, allowWhenHidden: true)
             return
         }
-        // Optimistic flip; the confirm refresh corrects it if wrong.
-        if var t = track {
-            t.positionSeconds = Self.interpolatedPosition(of: t, now: Date())
-            t.sampledAt = Date()
-            t.isPlaying.toggle()
-            track = t
-        }
-        command("playpause", failure: "Couldn't play or pause Spotify.")
+        // Optimistic flip; rolled back immediately if the command
+        // fails, otherwise the confirmation refresh corrects it.
+        var optimistic = previous
+        optimistic.positionSeconds = Self.interpolatedPosition(
+            of: previous, now: Date())
+        optimistic.sampledAt = Date()
+        optimistic.isPlaying.toggle()
+        track = optimistic
+        command("playpause", failure: "Couldn't play or pause Spotify.",
+                onFailure: { [weak self] in
+                    self?.rollback(to: previous, optimistic: optimistic)
+                })
     }
 
     func next() { command("next track", failure: "Couldn't skip to the next track.") }
     func previous() { command("previous track", failure: "Couldn't go to the previous track.") }
 
     func seek(to seconds: Double) {
-        guard let t = track else { return }
-        let clamped = min(max(0, seconds), max(0, t.durationSeconds - 0.5))
-        var updated = t
-        updated.positionSeconds = clamped
-        updated.sampledAt = Date()
-        track = updated
-        command("set player position to \(clamped)",
-                failure: "Couldn't seek in Spotify.")
-    }
-
-    func setVolume(_ volume: Int) {
-        let clamped = min(100, max(0, volume))
-        if var t = track, t.volume != clamped { t.volume = clamped; track = t }
-        // Slider drags fire continuously; sending AppleScript per tick
-        // froze the panel. Coalesce to one command per pause.
-        volumeWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            self?.command("set sound volume to \(clamped)",
-                          failure: "Couldn't change Spotify's volume.")
-        }
-        volumeWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
-    }
-
-    func toggleShuffle() {
-        guard let t = track, t.shuffleEnabled else { return }
-        command("set shuffling to \(t.shuffling ? "false" : "true")",
-                failure: "Couldn't change shuffle.")
-    }
-
-    func toggleRepeat() {
-        guard let t = track, t.repeatEnabled else { return }
-        command("set repeating to \(t.repeating ? "false" : "true")",
-                failure: "Couldn't change repeat.")
-    }
-
-    func openSpotify() {
-        let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: Self.bundleID)
-            ?? ["/Applications/Spotify.app", NSHomeDirectory() + "/Applications/Spotify.app"]
-                .first(where: { FileManager.default.fileExists(atPath: $0) })
-                .map { URL(fileURLWithPath: $0) }
-        if let url {
-            NSWorkspace.shared.openApplication(at: url, configuration: .init())
-        }
+        guard let previous = track else { return }
+        let target = seconds.isFinite ? seconds : 0
+        let duration = previous.durationSeconds.isFinite
+            ? previous.durationSeconds : 0
+        let clamped = min(max(0, target), max(0, duration - 0.5))
+        var optimistic = previous
+        optimistic.positionSeconds = clamped
+        optimistic.sampledAt = Date()
+        track = optimistic
+        // Fixed-point, POSIX decimal point: interpolating the
+        // Double directly could emit scientific notation or a
+        // locale decimal comma, neither of which AppleScript
+        // parses reliably.
+        let formatted = String(format: "%.3f",
+                               locale: Locale(identifier: "en_US_POSIX"),
+                               clamped)
+        command("set player position to \(formatted)",
+                failure: "Couldn't seek in Spotify.",
+                cacheable: false,
+                onFailure: { [weak self] in
+                    self?.rollback(to: previous, optimistic: optimistic)
+                })
     }
 
     // MARK: - Progress + artwork
 
     static func interpolatedPosition(of track: Track, now: Date) -> Double {
-        var value = track.positionSeconds
+        var value = track.positionSeconds.isFinite
+            ? track.positionSeconds : 0
         if track.isPlaying {
             value += max(0, now.timeIntervalSince(track.sampledAt))
         }
-        return min(max(0, value), max(track.durationSeconds, 0))
+        let duration = track.durationSeconds.isFinite
+            ? max(track.durationSeconds, 0) : 0
+        return min(max(0, value), duration)
     }
 
     private func loadArtwork(for track: Track) {
-        let key = track.id.isEmpty ? (track.artworkURL?.absoluteString ?? "") : track.id
-        guard key != artworkKey, key != artworkFetchingKey else { return }
-        guard let url = track.artworkURL else {
-            artwork = nil
+        guard showArtwork else {
+            clearArtwork()
+            return
+        }
+        let key = Self.artworkKey(for: track)
+        // Already showing, already fetching, or already failed
+        // for this key: a failed fetch is never retried per poll.
+        guard key != artworkKey, key != artworkFetchingKey,
+              key != artworkFailedKey else { return }
+        // New key: drop the stale image and the old keys first,
+        // so the previous track's artwork never shows under this
+        // track and no fetching/failed key is left behind.
+        if artwork != nil { artwork = nil }
+        artworkKey = nil
+        artworkFetchingKey = nil
+        artworkFailedKey = nil
+        guard let url = track.artworkURL,
+              url.scheme?.lowercased() == "https",
+              url.host != nil else {
+            // No usable artwork: remember the key so polls do
+            // not re-check, without recording a fetch failure.
             artworkKey = key
             return
         }
         artworkFetchingKey = key
-        URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
-            // Decode + downscale off the main thread (display size is
-            // at most 96pt, so 192px is retina-sharp and cheap to draw).
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 15
+        URLSession.shared.dataTask(with: request) { [weak self] data, response, _ in
+            // Decode + downscale off the main thread via
+            // CGImageSource thumbnailing (display size is at most
+            // 104pt, so 192px is retina-sharp and cheap to draw).
+            // No lockFocus drawing off-main.
             var image: NSImage?
-            if let data, let full = NSImage(data: data) {
-                let side: CGFloat = 192
-                let thumb = NSImage(size: NSSize(width: side, height: side))
-                thumb.lockFocus()
-                full.draw(in: NSRect(x: 0, y: 0, width: side, height: side))
-                thumb.unlockFocus()
-                image = thumb
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if (200...299).contains(status),
+               let data, data.count <= 25_000_000,
+               let source = CGImageSourceCreateWithData(data as CFData, nil) {
+                let options: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: 192,
+                ]
+                if let thumbnail = CGImageSourceCreateThumbnailAtIndex(
+                    source, 0, options as CFDictionary) {
+                    image = NSImage(
+                        cgImage: thumbnail,
+                        size: NSSize(width: thumbnail.width,
+                                     height: thumbnail.height))
+                }
             }
             DispatchQueue.main.async {
                 guard let self, self.artworkFetchingKey == key else { return }
@@ -557,6 +705,12 @@ final class MediaService: ObservableObject, @unchecked Sendable {
                 if let image {
                     self.artworkKey = key
                     self.artwork = image
+                } else {
+                    // Record the failure: no retry until the
+                    // track/key changes or artwork is toggled.
+                    self.artworkFailedKey = key
+                    if self.artwork != nil { self.artwork = nil }
+                    self.artworkKey = nil
                 }
             }
         }.resume()

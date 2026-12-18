@@ -8,6 +8,7 @@ struct ShelfView: View {
     @ObservedObject var appState: AppState
     @ObservedObject var shelf: FileShelfService
     @State private var dropTargeted = false
+    @State private var confirmClear = false
 
     init(appState: AppState) {
         self.appState = appState
@@ -16,6 +17,11 @@ struct ShelfView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            if let loadError = shelf.loadError {
+                Text(loadError)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.orange)
+            }
             if shelf.items.isEmpty {
                 emptyState
             } else {
@@ -31,7 +37,12 @@ struct ShelfView: View {
                         .font(.system(size: 11))
                         .foregroundStyle(DesignTokens.tertiaryText)
                     Spacer()
-                    Button("Clear shelf") { shelf.clearAll() }
+                    // Same confirmation as Settings → Shelf;
+                    // clearing deletes NotchDesk's copies.
+                    Button("Clear shelf") {
+                        appState.modalPinned = true
+                        confirmClear = true
+                    }
                         .buttonStyle(.plain)
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(DesignTokens.secondaryText)
@@ -54,6 +65,28 @@ struct ShelfView: View {
                 .padding(6))
         .onDrop(of: [.fileURL, .image], isTargeted: $dropTargeted) { providers in
             handleDrop(providers)
+        }
+        // Thumbnails decode lazily when the Shelf first shows,
+        // not for every item at launch.
+        .onAppear { shelf.loadThumbnailsIfNeeded() }
+        .onDisappear {
+            if confirmClear { appState.modalPinned = false }
+        }
+        .onChange(of: confirmClear) { _, presented in
+            if !presented { appState.modalPinned = false }
+        }
+        // Modal-pinned so clicks in the alert can't collapse
+        // the panel underneath it.
+        .alert("Clear the Shelf?", isPresented: $confirmClear) {
+            Button("Clear shelf", role: .destructive) {
+                shelf.clearAll()
+                appState.modalPinned = false
+            }
+            Button("Cancel", role: .cancel) {
+                appState.modalPinned = false
+            }
+        } message: {
+            Text("NotchDesk's copies will be deleted. Your original files are not touched.")
         }
     }
 
@@ -83,7 +116,7 @@ struct ShelfView: View {
                     .foregroundStyle(.white)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                Text("\(ByteCountFormatter.string(fromByteCount: item.sizeBytes, countStyle: .file)) · \(item.addedAt.formatted(date: .abbreviated, time: .shortened))")
+                Text("\(ByteCountFormatter.string(fromByteCount: max(0, item.sizeBytes), countStyle: .file)) · \(item.addedAt.formatted(date: .abbreviated, time: .shortened))")
                     .font(.system(size: 11))
                     .foregroundStyle(DesignTokens.tertiaryText)
                     .lineLimit(1)
@@ -125,57 +158,95 @@ struct ShelfView: View {
 
     @ViewBuilder
     private func thumbnail(_ item: FileShelfService.Item) -> some View {
-        if let image = shelf.thumbnails[item.id] {
+        // Reading thumbnailVersion ties this row to cache
+        // updates (the cache itself is not observable).
+        let _ = shelf.thumbnailVersion
+        if let image = shelf.thumbnail(for: item) {
             Image(nsImage: image)
                 .resizable()
                 .aspectRatio(contentMode: .fill)
                 .frame(width: 44, height: 44)
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         } else {
-            Image(nsImage: NSWorkspace.shared.icon(
-                forFile: shelf.url(for: item).path))
+            // Cached by extension in the service; no NSWorkspace
+            // hit per row render.
+            Image(nsImage: shelf.fileIcon(for: item))
                 .resizable()
                 .aspectRatio(contentMode: .fit)
                 .frame(width: 44, height: 44)
         }
     }
 
+    /// Load every provider first, then one combined add, so the
+    /// summary message reflects the whole drop. Provider load
+    /// failures (including image data that can't be read) are
+    /// counted via `preFailed`, never silently dropped.
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
-        var handled = false
-        for provider in providers {
-            if provider.hasItemConformingToTypeIdentifier(
-                UTType.fileURL.identifier) {
-                handled = true
-                provider.loadItem(
-                    forTypeIdentifier: UTType.fileURL.identifier,
-                    options: nil) { data, _ in
-                    var url: URL?
+        let fileProviders = providers.filter {
+            $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
+        }
+        let imageProviders = providers.filter {
+            !$0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
+                && $0.hasItemConformingToTypeIdentifier(UTType.image.identifier)
+        }
+        guard !fileProviders.isEmpty || !imageProviders.isEmpty else {
+            return false
+        }
+        let shelf = self.shelf
+        let group = DispatchGroup()
+        // Completions land on arbitrary queues; collection is
+        // main-queue-only, boxed so Swift 6 concurrency is happy.
+        final class Collector: @unchecked Sendable {
+            var urls: [URL] = []
+            var images: [Data] = []
+            var failures = 0
+        }
+        let collected = Collector()
+        for provider in fileProviders {
+            group.enter()
+            provider.loadItem(
+                forTypeIdentifier: UTType.fileURL.identifier,
+                options: nil) { data, error in
+                var url: URL?
+                if error == nil {
                     if let data = data as? Data {
                         url = URL(dataRepresentation: data,
                                   relativeTo: nil)
                     } else if let direct = data as? URL {
                         url = direct
                     }
-                    if let url {
-                        DispatchQueue.main.async {
-                            shelf.add(fileURLs: [url])
-                        }
-                    }
                 }
-            } else if provider.hasItemConformingToTypeIdentifier(
-                UTType.image.identifier) {
-                handled = true
-                provider.loadDataRepresentation(
-                    forTypeIdentifier: UTType.png.identifier) { data, _ in
-                    if let data {
-                        DispatchQueue.main.async {
-                            shelf.add(imageData: data,
-                                      suggestedName: "Image.png")
-                        }
+                DispatchQueue.main.async {
+                    if let url, url.isFileURL {
+                        collected.urls.append(url)
+                    } else {
+                        collected.failures += 1
                     }
+                    group.leave()
                 }
             }
         }
-        return handled
+        for provider in imageProviders {
+            group.enter()
+            provider.loadDataRepresentation(
+                forTypeIdentifier: UTType.png.identifier) { data, error in
+                DispatchQueue.main.async {
+                    if error == nil, let data, !data.isEmpty {
+                        collected.images.append(data)
+                    } else {
+                        collected.failures += 1
+                    }
+                    group.leave()
+                }
+            }
+        }
+        group.notify(queue: .main) {
+            // Folders and unreadable items count as failures in
+            // the service summary, not as silent no-ops.
+            shelf.add(fileURLs: collected.urls,
+                      imageDatas: collected.images,
+                      preFailed: collected.failures)
+        }
+        return true
     }
 }

@@ -2,9 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- Direct-first build: NOT sandboxed. The App Store build uses a
-	     separate target with com.apple.security.app-sandbox = true and a
-	     reduced feature set (spec D7). -->
+	<!-- Not sandboxed: NotchDesk is distributed directly (built
+	     from source / direct download), not through the App Store,
+	     and needs Apple Events to control Spotify. Hardened
+	     Runtime exceptions are all off. -->
 	<key>com.apple.security.cs.allow-jit</key>
 	<false/>
 	<key>com.apple.security.cs.allow-unsigned-executable-memory</key>

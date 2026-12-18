@@ -15,6 +15,15 @@ struct SettingsPanelView: View {
     @ObservedObject var settings: SettingsStore
     @State private var confirmDeleteAll = false
     @State private var recording: HotkeyManager.Action?
+    /// The recorder's local key monitor, owned here so it can
+    /// always be removed — on the recorded key, on starting a
+    /// new recording, on disappear (tab switch), and on panel
+    /// collapse. The old code kept it in a local variable
+    /// captured by its own closure: switching tabs or
+    /// collapsing mid-recording leaked it, and the next
+    /// keypress anywhere in the app silently rebound a hotkey.
+    @State private var keyMonitor: Any?
+    @State private var hotkeyMessage: String?
 
     init(appState: AppState) {
         self.appState = appState
@@ -49,11 +58,25 @@ struct SettingsPanelView: View {
         // and a translucent layer over it costs compositing per
         // scroll frame.
         .background(appState.panelState == .expanded ? Color.clear : Color.black)
+        // Modal-pinned so clicks in the alert can't collapse
+        // the panel underneath it.
         .alert("Delete all NotchDesk data?", isPresented: $confirmDeleteAll) {
-            Button("Delete everything", role: .destructive) { appState.deleteAllData() }
-            Button("Cancel", role: .cancel) {}
+            Button("Delete everything", role: .destructive) {
+                appState.deleteAllData()
+                appState.modalPinned = false
+            }
+            Button("Cancel", role: .cancel) {
+                appState.modalPinned = false
+            }
         } message: {
-            Text("Saved clipboard text, shelf files and settings on this Mac will be deleted. This cannot be undone.")
+            Text("Saved clipboard text, shelf files, cached weather and settings on this Mac will be deleted. This cannot be undone.")
+        }
+        .onChange(of: confirmDeleteAll) { _, presented in
+            if !presented { appState.modalPinned = false }
+        }
+        .onDisappear { stopRecording() }
+        .onChange(of: appState.panelState) { _, newState in
+            if newState != .expanded { stopRecording() }
         }
     }
 
@@ -64,6 +87,11 @@ struct SettingsPanelView: View {
             toggle("menubar.rectangle", "Show in menu bar", $settings.showInMenuBar)
             divider
             toggle("power", "Launch at login", $settings.launchAtLogin)
+            if let message = appState.launchAtLoginMessage {
+                Text(message)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.orange)
+            }
         }
     }
 
@@ -249,7 +277,7 @@ struct SettingsPanelView: View {
 
     private var shelf: some View {
         section("Shelf", icon: "tray.fill") {
-            ShelfStorageRow(shelf: appState.shelf)
+            ShelfStorageRow(appState: appState, shelf: appState.shelf)
             note("Files dropped on the Shelf are copied into NotchDesk, so they stay put even if the original moves. Drag them back out into any app.")
         }
     }
@@ -274,12 +302,20 @@ struct SettingsPanelView: View {
                     Button(recording == action
                            ? "Press keys…"
                            : (appState.hotkeyManager?.shortcut(for: action).description ?? "")) {
-                        recording = action
-                        recordNextKey(for: action)
+                        if recording == action {
+                            stopRecording()
+                        } else {
+                            recordNextKey(for: action)
+                        }
                     }
                     .buttonStyle(.bordered)
                     .tint(recording == action ? DesignTokens.spotifyGreen : nil)
                 }
+            }
+            if let hotkeyMessage {
+                Text(hotkeyMessage)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.orange)
             }
             ForEach(appState.hotkeyConflictLines, id: \.self) { line in
                 Text(line)
@@ -292,10 +328,11 @@ struct SettingsPanelView: View {
 
     private var updatesSection: some View {
         section("Updates", icon: "arrow.down.circle.fill") {
-            toggle("arrow.triangle.2.circlepath", "Check for updates automatically",
-                   $settings.updateCheckAutomatically)
-            divider
-            UpdatesRow(updates: appState.updates)
+            // Toggle lives in the leaf row: it must disable
+            // itself when updates are not configured, which
+            // only the row observing UpdateService can know
+            // without re-rendering the whole Settings list.
+            UpdatesRow(updates: appState.updates, settings: settings)
         }
     }
 
@@ -303,9 +340,12 @@ struct SettingsPanelView: View {
         section("Privacy & data", icon: "lock.fill") {
             note("Everything is stored only on this Mac. No account, no analytics, nothing uploaded. Album artwork comes from Spotify's image CDN; weather from Open-Meteo; lyrics from LRCLIB — each request contains only what's needed (approximate location, or song title/artist).")
             HStack(spacing: 10) {
-                Button("Reset settings") { settings.resetToDefaults(); appState.applySettings() }
+                Button("Reset settings") { appState.resetSettings() }
                 Spacer()
-                Button("Delete all data", role: .destructive) { confirmDeleteAll = true }
+                Button("Delete all data", role: .destructive) {
+                appState.modalPinned = true
+                confirmDeleteAll = true
+            }
             }
             divider
             HStack(spacing: 10) {
@@ -332,24 +372,45 @@ struct SettingsPanelView: View {
 
     // MARK: Hotkey recording
 
+    private func stopRecording() {
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        keyMonitor = nil
+        recording = nil
+    }
+
     private func recordNextKey(for action: HotkeyManager.Action) {
-        var monitor: Any?
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            if let monitor { NSEvent.removeMonitor(monitor) }
-            recording = nil
+        // Starting a new recording removes the previous
+        // monitor first — never two live recorders.
+        stopRecording()
+        hotkeyMessage = nil
+        recording = action
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            stopRecording()
             if event.keyCode == 53 { return nil } // Esc cancels
             let flags = event.modifierFlags
             guard let key = HotkeyManager.keyName(
                 forKeyCode: UInt32(event.keyCode),
-                characters: event.charactersIgnoringModifiers) else { return nil }
+                characters: event.charactersIgnoringModifiers) else {
+                hotkeyMessage = "That key can't be used as a shortcut — try a letter, number or function key."
+                return nil
+            }
             let shortcut = HotkeyConflict.Shortcut(
                 command: flags.contains(.command),
                 option: flags.contains(.option),
                 control: flags.contains(.control),
                 shift: flags.contains(.shift),
                 key: key)
-            guard shortcut.command || shortcut.option || shortcut.control else { return nil }
-            appState.hotkeyManager?.rebind(action: action, to: shortcut)
+            guard shortcut.hasRequiredModifier else {
+                hotkeyMessage = "\(shortcut.description) needs ⌘, ⌥ or ⌃ — shortcuts without one would steal normal typing."
+                return nil
+            }
+            // Rebind refusals (duplicate, reserved, Carbon
+            // failure) surface through hotkeyConflictLines via
+            // the manager's lastRebindError; a success clears
+            // any earlier recorder message.
+            if appState.hotkeyManager?.rebind(action: action, to: shortcut) == true {
+                hotkeyMessage = nil
+            }
             appState.refreshHotkeyConflicts()
             return nil
         }
@@ -460,6 +521,9 @@ private struct SpotifyPermissionRow: View {
 }
 
 private struct ShelfStorageRow: View {
+    // Not observed: only used to modal-pin the panel while the
+    // confirmation alert is up.
+    let appState: AppState
     @ObservedObject var shelf: FileShelfService
     @State private var confirmClear = false
 
@@ -474,23 +538,62 @@ private struct ShelfStorageRow: View {
                  : "\(shelf.items.count) item\(shelf.items.count == 1 ? "" : "s") · \(shelf.totalSizeText)")
                 .foregroundStyle(DesignTokens.secondaryText)
             Spacer()
-            Button("Clear shelf") { confirmClear = true }
+            Button("Clear shelf") {
+                appState.modalPinned = true
+                confirmClear = true
+            }
                 .disabled(shelf.items.isEmpty)
         }
+        // Modal-pinned so clicks in the alert can't collapse
+        // the panel underneath it.
         .alert("Clear the Shelf?", isPresented: $confirmClear) {
-            Button("Clear shelf", role: .destructive) { shelf.clearAll() }
-            Button("Cancel", role: .cancel) {}
+            Button("Clear shelf", role: .destructive) {
+                shelf.clearAll()
+                appState.modalPinned = false
+            }
+            Button("Cancel", role: .cancel) {
+                appState.modalPinned = false
+            }
         } message: {
             Text("NotchDesk's copies will be deleted. Your original files are not touched.")
+        }
+        .onChange(of: confirmClear) { _, presented in
+            if !presented { appState.modalPinned = false }
+        }
+        .onDisappear {
+            if confirmClear { appState.modalPinned = false }
         }
     }
 }
 
 private struct UpdatesRow: View {
     @ObservedObject var updates: UpdateService
+    @ObservedObject var settings: SettingsStore
+
+    private var isChecking: Bool { updates.state == .checking }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Image(systemName: "arrow.triangle.2.circlepath")
+                    .font(.system(size: 13))
+                    .foregroundStyle(DesignTokens.secondaryText)
+                    .frame(width: 20, alignment: .center)
+                Toggle("Check for updates automatically",
+                       isOn: $settings.updateCheckAutomatically)
+                    .toggleStyle(.switch)
+                    .tint(DesignTokens.spotifyGreen)
+                    .foregroundStyle(.white)
+                    .disabled(!updates.isConfigured)
+            }
+            if !updates.isConfigured {
+                Text("Automatic checks are not set up yet.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(DesignTokens.secondaryText)
+            }
+            Rectangle()
+                .fill(Color(red: 0.17, green: 0.17, blue: 0.18))
+                .frame(height: 1)
             HStack(spacing: 10) {
                 Image(systemName: "info.circle.fill")
                     .font(.system(size: 13))
@@ -499,16 +602,51 @@ private struct UpdatesRow: View {
                 Text("Version \(updates.appVersionDisplay)")
                     .foregroundStyle(DesignTokens.secondaryText)
                 Spacer()
-                Button("Check now") { updates.checkNow() }
+                Button(checkButtonTitle) { updates.checkNow() }
+                    .disabled(!updates.isConfigured || isChecking)
             }
-            if let last = updates.lastCheckAt {
-                Text("Last checked \(last.formatted(date: .abbreviated, time: .shortened)).")
+            // The service's own plain-language state — this
+            // line was computed but never rendered, so Settings
+            // showed a version and a button and nothing about
+            // whether an update existed, a check had failed,
+            // or updates were not set up at all.
+            Text(updates.stateText)
+                .font(.system(size: 12))
+                .foregroundStyle(stateIsFailure
+                                 ? Color.orange
+                                 : DesignTokens.secondaryText)
+            if case .updateAvailable(let available, _) = updates.state {
+                HStack(spacing: 10) {
+                    Button("Install update") {
+                        updates.installAvailableUpdate()
+                    }
+                    Button("Not now") {
+                        updates.dismissAvailableUpdate()
+                    }
+                    if let notes = available.releaseNotesURL {
+                        Link("What's new", destination: notes)
+                    }
+                    Spacer()
+                }
+            }
+            // Background-check failure record, when the state
+            // itself is not already the failure (stateText
+            // covers that case; showing both duplicated it).
+            if let error = updates.lastCheckError, !stateIsFailure {
+                Text("Last check failed: \(error)")
                     .font(.system(size: 12))
-                    .foregroundStyle(DesignTokens.secondaryText)
-            }
-            if let error = updates.lastCheckError {
-                Text(error).font(.system(size: 12)).foregroundStyle(.orange)
+                    .foregroundStyle(.orange)
             }
         }
+    }
+
+    private var checkButtonTitle: String {
+        if !updates.isConfigured { return "Not set up yet" }
+        return isChecking ? "Checking…" : "Check now"
+    }
+
+    private var stateIsFailure: Bool {
+        if case .failed = updates.state { return true }
+        return false
     }
 }

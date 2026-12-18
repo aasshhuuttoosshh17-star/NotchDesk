@@ -9,7 +9,12 @@ final class HotkeyManager: @unchecked Sendable {
     private let appState: AppState
     private var hotKeyRefs: [Action: EventHotKeyRef?] = [:]
     private var handlerInstalled = false
+    private var handlerRef: EventHandlerRef?
     private(set) var failedActions: Set<Action> = []
+    /// Why the last rebind was refused, in words Settings can
+    /// show verbatim. Nil after a successful rebind or a fresh
+    /// registerDefaults (reset/delete-all).
+    private(set) var lastRebindError: String?
     var onFailuresChanged: (() -> Void)?
 
     init(appState: AppState) { self.appState = appState }
@@ -25,46 +30,134 @@ final class HotkeyManager: @unchecked Sendable {
         }
     }
 
+    /// (Re-)register every action from Settings. Bindings are
+    /// validated again here (SettingsStore already validated at
+    /// load, but reset/delete-all and any future writer go
+    /// through this path too): an invalid, reserved or
+    /// duplicate binding is replaced with the action's default
+    /// — persisted, so Settings shows what is actually bound —
+    /// rather than registered as-is or left silently dead.
     func registerDefaults() {
-        installHandlerOnce()
+        lastRebindError = nil
+        guard installHandlerOnce() else {
+            // No event handler means registered hotkeys would
+            // never fire. Say so for every action instead of
+            // pretending registration succeeded.
+            for action in Action.allCases { unregister(action: action) }
+            failedActions = Set(Action.allCases)
+            onFailuresChanged?()
+            return
+        }
+        var claimed: [String: HotkeyConflict.Shortcut] = [:]
         for action in Action.allCases {
-            register(action: action, shortcut: shortcut(for: action))
+            var shortcut = shortcut(for: action)
+            if HotkeyConflict.check(shortcut, existing: claimed) != .ok
+                || Self.keyCode(for: shortcut.key) == nil {
+                let fallback = Self.defaultShortcut(for: action)
+                shortcut = HotkeyConflict.check(fallback, existing: claimed) == .ok
+                    ? fallback
+                    : (HotkeyConflict.suggestedAlternatives(
+                        for: fallback, existing: claimed).first ?? fallback)
+                persist(shortcut, for: action)
+            }
+            claimed[action.title] = shortcut
+            register(action: action, shortcut: shortcut)
+        }
+        onFailuresChanged?()
+    }
+
+    static func defaultShortcut(for action: Action) -> HotkeyConflict.Shortcut {
+        switch action {
+        case .toggleNotch: return HotkeyConflict.defaultNotchShortcut
+        case .saveClip:
+            return HotkeyConflict.Shortcut(option: true, shift: true, key: "v")
+        case .playPause:
+            return HotkeyConflict.Shortcut(option: true, key: "p")
         }
     }
 
-    @discardableResult
-    func rebind(action: Action, to shortcut: HotkeyConflict.Shortcut) -> Bool {
-        guard Self.keyCode(for: shortcut.key) != nil else { return false }
-        let old = self.shortcut(for: action)
-        if old == shortcut {
-            guard failedActions.contains(action) else { return true }
-            guard let ref = registerRaw(id: action.rawValue, shortcut: shortcut) else { return false }
-            hotKeyRefs[action] = ref
-            failedActions.remove(action)
-            onFailuresChanged?()
-            return true
-        }
-        unregister(action: action)
-        guard let ref = registerRaw(id: action.rawValue, shortcut: shortcut) else {
-            if let oldRef = registerRaw(id: action.rawValue, shortcut: old) {
-                hotKeyRefs[action] = oldRef
-                failedActions.remove(action)
-            } else {
-                failedActions.insert(action)
-            }
-            onFailuresChanged?()
-            return false
-        }
-        hotKeyRefs[action] = ref
-        failedActions.remove(action)
+    private func persist(_ shortcut: HotkeyConflict.Shortcut, for action: Action) {
         switch action {
         case .toggleNotch: appState.settings.toggleShortcut = shortcut
         case .saveClip: appState.settings.saveClipShortcut = shortcut
         case .playPause: appState.settings.playPauseShortcut = shortcut
         }
         appState.settings.save()
+    }
+
+    /// Other actions' bindings, for duplicate detection.
+    private func existingShortcuts(excluding action: Action)
+        -> [String: HotkeyConflict.Shortcut] {
+        var existing: [String: HotkeyConflict.Shortcut] = [:]
+        for other in Action.allCases where other != action {
+            existing[other.title] = shortcut(for: other)
+        }
+        return existing
+    }
+
+    @discardableResult
+    func rebind(action: Action, to shortcut: HotkeyConflict.Shortcut) -> Bool {
+        // Validate before touching Carbon: ⌘/⌥/⌃ required, known
+        // key, not macOS-reserved, not already bound to another
+        // action. Every refusal is surfaced, never silent.
+        switch HotkeyConflict.check(
+            shortcut, existing: existingShortcuts(excluding: action)) {
+        case .ok:
+            break
+        case .needsModifier:
+            return refuse("\(shortcut.description) needs ⌘, ⌥ or ⌃ — shortcuts without one would steal normal typing.")
+        case .unknownKey:
+            return refuse("That key can't be used as a shortcut — try a letter, number or function key.")
+        case .conflictsWithSystem(let owner):
+            return refuse("\(shortcut.description) is reserved by macOS (\(owner)) — pick different keys.")
+        case .conflictsWithExisting(let owner):
+            return refuse("\(shortcut.description) is already used for \(owner) — pick different keys.")
+        }
+        guard Self.keyCode(for: shortcut.key) != nil else {
+            return refuse("That key can't be used as a shortcut — try a letter, number or function key.")
+        }
+        guard installHandlerOnce() else {
+            return refuse("Hotkeys couldn't be set up — \(action.title) keeps its current shortcut.")
+        }
+        let old = self.shortcut(for: action)
+        if old == shortcut {
+            guard failedActions.contains(action) else {
+                lastRebindError = nil
+                onFailuresChanged?()
+                return true
+            }
+            guard let ref = registerRaw(id: action.rawValue, shortcut: shortcut) else {
+                return refuse("\(shortcut.description) (\(action.title)) could not be registered — another app may already use it.")
+            }
+            hotKeyRefs[action] = ref
+            failedActions.remove(action)
+            lastRebindError = nil
+            onFailuresChanged?()
+            return true
+        }
+        unregister(action: action)
+        guard let ref = registerRaw(id: action.rawValue, shortcut: shortcut) else {
+            // Keep the old binding working if it still can.
+            if let oldRef = registerRaw(id: action.rawValue, shortcut: old) {
+                hotKeyRefs[action] = oldRef
+                failedActions.remove(action)
+            } else {
+                failedActions.insert(action)
+            }
+            return refuse("\(shortcut.description) could not be registered — another app may already use it. \(action.title) keeps \(old.description).")
+        }
+        hotKeyRefs[action] = ref
+        failedActions.remove(action)
+        lastRebindError = nil
+        persist(shortcut, for: action)
         onFailuresChanged?()
         return true
+    }
+
+    private func refuse(_ message: String) -> Bool {
+        lastRebindError = message
+        onFailuresChanged?()
+        return false
     }
 
     func shortcut(for action: Action) -> HotkeyConflict.Shortcut {
@@ -86,23 +179,41 @@ final class HotkeyManager: @unchecked Sendable {
         }
     }
 
-    private func installHandlerOnce() {
-        guard !handlerInstalled else { return }
-        handlerInstalled = true
+    /// Install the Carbon event handler, checking the status:
+    /// the old code ignored it and marked the handler installed
+    /// either way, so a failed install left every hotkey
+    /// registered-but-dead with no failure recorded. Returns
+    /// false (and stays uninstalled, so a later attempt can
+    /// retry) when Carbon refuses.
+    @discardableResult
+    private func installHandlerOnce() -> Bool {
+        guard !handlerInstalled else { return true }
         var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard),
                                       eventKind: UInt32(kEventHotKeyPressed))
-        InstallEventHandler(GetApplicationEventTarget(), { _, event, userData in
+        var ref: EventHandlerRef?
+        let status = InstallEventHandler(GetApplicationEventTarget(), { _, event, userData in
             var hotKeyID = EventHotKeyID()
-            GetEventParameter(event, EventParamName(kEventParamDirectObject),
-                              EventParamType(typeEventHotKeyID), nil,
-                              MemoryLayout<EventHotKeyID>.size, nil, &hotKeyID)
-            guard let userData else { return noErr }
+            let parameterStatus = GetEventParameter(
+                event, EventParamName(kEventParamDirectObject),
+                EventParamType(typeEventHotKeyID), nil,
+                MemoryLayout<EventHotKeyID>.size, nil, &hotKeyID)
+            guard parameterStatus == noErr, let userData else {
+                return OSStatus(eventNotHandledErr)
+            }
             let manager = Unmanaged<HotkeyManager>.fromOpaque(userData).takeUnretainedValue()
             if let action = Action(rawValue: hotKeyID.id) {
                 DispatchQueue.main.async { manager.perform(action) }
             }
             return noErr
-        }, 1, &eventType, Unmanaged.passUnretained(self).toOpaque(), nil)
+        }, 1, &eventType, Unmanaged.passUnretained(self).toOpaque(), &ref)
+        guard status == noErr else {
+            handlerInstalled = false
+            handlerRef = nil
+            return false
+        }
+        handlerInstalled = true
+        handlerRef = ref
+        return true
     }
 
     private func register(action: Action, shortcut: HotkeyConflict.Shortcut) {
@@ -258,5 +369,8 @@ final class HotkeyManager: @unchecked Sendable {
     func unregisterAll() {
         for ref in hotKeyRefs.values { if let ref { UnregisterEventHotKey(ref) } }
         hotKeyRefs.removeAll()
+        if let handlerRef { RemoveEventHandler(handlerRef) }
+        handlerRef = nil
+        handlerInstalled = false
     }
 }

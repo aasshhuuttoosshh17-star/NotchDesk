@@ -5,14 +5,21 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   core-linux-check:
     name: Core tests (Linux)
-    # Pinned: ubuntu-latest is now 26.04, which swift-actions/setup-swift
-    # does not support yet (CI runs #1 and #2 failed at setup, before tests).
+    # Pinned so the Swift toolchain setup is reproducible.
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: swift-actions/setup-swift@v2
         with:
           swift-version: "6.2"
@@ -21,30 +28,42 @@ jobs:
 
   build-macos:
     name: Build + test on macOS
-    runs-on: macos-latest
+    runs-on: macos-26
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Select Xcode 26
         run: |
           # Fail loudly if Xcode 26 is missing — a green build on
           # the wrong SDK would hide macOS 26 API problems.
-          if [ ! -d /Applications/Xcode_26.app ]; then
-            echo "::error::Xcode_26.app not found on this runner; refusing to build with the wrong Xcode."
+          XCODE_APP="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1)"
+          if [ -z "$XCODE_APP" ]; then
+            echo "::error::No Xcode_26*.app found on this runner; refusing to build with the wrong Xcode."
             ls /Applications/ | grep -i xcode || true
             exit 1
           fi
-          sudo xcode-select -s /Applications/Xcode_26.app/Contents/Developer
+          echo "Using $XCODE_APP"
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
           xcodebuild -version | tee /tmp/xcode-version.txt
-          grep -q "Xcode 26" /tmp/xcode-version.txt || { echo "::error::Expected Xcode 26, got: $(cat /tmp/xcode-version.txt)"; exit 1; }
+          grep -q "^Xcode 26" /tmp/xcode-version.txt || { echo "::error::Expected Xcode 26, got: $(cat /tmp/xcode-version.txt)"; exit 1; }
       - name: Show versions
         run: |
           xcodebuild -version
           swift --version
-      - name: Regenerate project
+      - name: Regenerate project and check it matches the committed one
         run: |
-          # The project file is generated from the source tree;
-          # regenerate so CI always builds the current tree.
+          # The project file is generated from the source tree.
+          # Regenerate and fail if the result differs from what is
+          # committed, so a stale project file can't slip through:
+          # run `python3 scripts/generate_project.py` locally and
+          # commit the regenerated project.
           python3 scripts/generate_project.py
+          if [ -n "$(git status --porcelain -- NotchDesk.xcodeproj)" ]; then
+            echo "::error::NotchDesk.xcodeproj is out of date. Run python3 scripts/generate_project.py and commit the result."
+            git status --porcelain -- NotchDesk.xcodeproj
+            git diff -- NotchDesk.xcodeproj || true
+            exit 1
+          fi
       - name: Build app
         run: |
           xcodebuild -project NotchDesk.xcodeproj -scheme NotchDesk \

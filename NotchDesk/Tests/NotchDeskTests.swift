@@ -1,5 +1,6 @@
 import XCTest
 @testable import NotchDesk
+import NotchDeskCore
 
 final class NotchDeskTests: XCTestCase {
 
@@ -20,7 +21,7 @@ final class NotchDeskTests: XCTestCase {
         XCTAssertEqual(clips.clips.first?.text, "hello")
     }
 
-    func testClipPinSearchRenameDelete() {
+    func testClipPinRenameDelete() {
         let clips = tempClips()
         clips.add(text: "GST number 123")
         clips.add(text: "home address")
@@ -28,8 +29,7 @@ final class NotchDeskTests: XCTestCase {
         clips.togglePin(gst)
         XCTAssertEqual(clips.sorted.first?.text, "GST number 123")
         clips.rename(gst, title: "Tax")
-        XCTAssertEqual(clips.search("tax").count, 1)
-        XCTAssertEqual(clips.search("address").count, 1)
+        XCTAssertEqual(clips.sorted.first?.title, "Tax")
         clips.clearUnpinned()
         XCTAssertEqual(clips.clips.count, 1)
         clips.delete(clips.clips[0])
@@ -74,6 +74,38 @@ final class NotchDeskTests: XCTestCase {
         XCTAssertEqual(reloaded.launcherApps, LauncherApp.defaults)
     }
 
+    func testSettingsClampValidateAndResetClearsLastCheck() {
+        let suite = "nd.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(10_000, forKey: "nd.panelWidth")
+        defaults.set(0, forKey: "nd.spotifyPollSeconds")
+        defaults.set(-5, forKey: "nd.statsRefreshSeconds")
+        defaults.set(999_999, forKey: "nd.clipMaxItems")
+        // Reserved (⌘Space), duplicate of the toggle default,
+        // and shift-only: all invalid stored bindings.
+        defaults.set("command:space", forKey: "nd.toggleShortcut")
+        defaults.set("option:space", forKey: "nd.saveClipShortcut")
+        defaults.set("shift:p", forKey: "nd.playPauseShortcut")
+        let settings = SettingsStore(defaults: defaults)
+        XCTAssertEqual(settings.panelWidth, 600)
+        XCTAssertEqual(settings.spotifyPollSeconds, 1)
+        XCTAssertEqual(settings.statsRefreshSeconds, 1)
+        XCTAssertEqual(settings.clipMaxItems, 500)
+        // Each fell back to a valid, distinct binding.
+        let bindings = [settings.toggleShortcut, settings.saveClipShortcut,
+                        settings.playPauseShortcut]
+        XCTAssertEqual(Set(bindings).count, 3)
+        for binding in bindings {
+            XCTAssertTrue(binding.hasRequiredModifier)
+            XCTAssertTrue(binding.isKnownKey)
+        }
+        settings.updateLastCheckAt = Date()
+        settings.resetToDefaults()
+        XCTAssertNil(settings.updateLastCheckAt)
+        XCTAssertNil(defaults.object(forKey: "nd.updateLastCheckAt"))
+    }
+
     // MARK: Stats formatting
 
     func testStatsFormat() {
@@ -104,9 +136,7 @@ final class NotchDeskTests: XCTestCase {
         let track = MediaService.Track(
             id: "spotify:track:x", title: "T", artist: "A", album: "",
             isPlaying: true, positionSeconds: 10, durationSeconds: 100,
-            sampledAt: start, artworkURL: nil, volume: 50,
-            shuffling: false, repeating: false,
-            shuffleEnabled: true, repeatEnabled: true)
+            sampledAt: start, artworkURL: nil)
         XCTAssertEqual(
             MediaService.interpolatedPosition(of: track, now: start.addingTimeInterval(5)),
             15, accuracy: 0.001)

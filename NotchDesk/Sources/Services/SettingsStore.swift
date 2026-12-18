@@ -45,11 +45,19 @@ final class SettingsStore: ObservableObject, @unchecked Sendable {
         launchAtLogin = bool("nd.launchAtLogin", false)
         hoverExpand = bool("nd.hoverExpand", true)
         collapseOnOutsideClick = bool("nd.collapseOnOutsideClick", true)
-        // Widths below 540 clip the Home layout; migrate old values.
-        panelWidth = max(int("nd.panelWidth", 560), 540)
-        appearance = defaults.string(forKey: "nd.appearance") ?? "glass"
+        // Clamp every numeric setting at load: a hand-edited or
+        // corrupt defaults value must not balloon the panel,
+        // spin a poll timer, or unbound the clip store. Widths
+        // below 540 clip the Home layout; 600 is the widest
+        // option Settings offers.
+        panelWidth = min(max(int("nd.panelWidth", 560), 540), 600)
+        let storedAppearance = defaults.string(forKey: "nd.appearance") ?? "glass"
+        appearance = ["glass", "black"].contains(storedAppearance)
+            ? storedAppearance : "glass"
         reduceMotion = bool("nd.reduceMotion", false)
-        clockFormat = defaults.string(forKey: "nd.clockFormat") ?? "auto"
+        let storedClockFormat = defaults.string(forKey: "nd.clockFormat") ?? "auto"
+        clockFormat = ["auto", "12", "24"].contains(storedClockFormat)
+            ? storedClockFormat : "auto"
         showDate = bool("nd.showDate", true)
         showArtwork = bool("nd.showArtwork", true)
         showWeather = bool("nd.showWeather", true)
@@ -63,20 +71,53 @@ final class SettingsStore: ObservableObject, @unchecked Sendable {
         } else {
             launcherApps = LauncherApp.defaults
         }
-        spotifyPollSeconds = int("nd.spotifyPollSeconds", 1)
-        clipClickAction = defaults.string(forKey: "nd.clipClickAction") ?? "copy"
-        clipMaxItems = int("nd.clipMaxItems", 200)
+        spotifyPollSeconds = min(max(int("nd.spotifyPollSeconds", 1), 1), 5)
+        let storedClipClickAction = defaults.string(forKey: "nd.clipClickAction") ?? "copy"
+        clipClickAction = ["copy", "paste"].contains(storedClipClickAction)
+            ? storedClipClickAction : "copy"
+        clipMaxItems = min(max(int("nd.clipMaxItems", 200), 1), 500)
         collapseAfterCopy = bool("nd.collapseAfterCopy", false)
-        statsRefreshSeconds = int("nd.statsRefreshSeconds", 1)
+        statsRefreshSeconds = min(max(int("nd.statsRefreshSeconds", 1), 1), 5)
         showPerCore = bool("nd.showPerCore", true)
         updateCheckAutomatically = bool("nd.updateCheckAutomatically", true)
         updateLastCheckAt = defaults.object(forKey: "nd.updateLastCheckAt") as? Date
-        toggleShortcut = HotkeyConflict.Shortcut(encoded: defaults.string(forKey: "nd.toggleShortcut") ?? "")
-            ?? HotkeyConflict.defaultNotchShortcut
-        saveClipShortcut = HotkeyConflict.Shortcut(encoded: defaults.string(forKey: "nd.saveClipShortcut") ?? "")
-            ?? HotkeyConflict.Shortcut(option: true, shift: true, key: "v")
-        playPauseShortcut = HotkeyConflict.Shortcut(encoded: defaults.string(forKey: "nd.playPauseShortcut") ?? "")
-            ?? HotkeyConflict.Shortcut(option: true, key: "p")
+        // Validate stored bindings at load, in order, against
+        // each other: require ⌘/⌥/⌃, a known key, not
+        // macOS-reserved, and no duplicate across actions. An
+        // invalid stored value (hand-edited defaults, an older
+        // build's bug) falls back to that action's default —
+        // and if the default itself now collides with an
+        // earlier custom binding, to the first suggested
+        // alternative that passes, so two actions never end up
+        // bound to the same keys.
+        var claimed: [String: HotkeyConflict.Shortcut] = [:]
+        func validated(_ key: String, title: String,
+                       fallback: HotkeyConflict.Shortcut)
+            -> HotkeyConflict.Shortcut {
+            let stored = HotkeyConflict.Shortcut(
+                encoded: defaults.string(forKey: key) ?? "")
+            let chosen: HotkeyConflict.Shortcut
+            if let stored,
+               HotkeyConflict.check(stored, existing: claimed) == .ok {
+                chosen = stored
+            } else if HotkeyConflict.check(fallback, existing: claimed) == .ok {
+                chosen = fallback
+            } else {
+                chosen = HotkeyConflict.suggestedAlternatives(
+                    for: fallback, existing: claimed).first ?? fallback
+            }
+            claimed[title] = chosen
+            return chosen
+        }
+        toggleShortcut = validated(
+            "nd.toggleShortcut", title: "Open / close NotchDesk",
+            fallback: HotkeyConflict.defaultNotchShortcut)
+        saveClipShortcut = validated(
+            "nd.saveClipShortcut", title: "Save new text (Clipboard)",
+            fallback: HotkeyConflict.Shortcut(option: true, shift: true, key: "v"))
+        playPauseShortcut = validated(
+            "nd.playPauseShortcut", title: "Spotify play / pause",
+            fallback: HotkeyConflict.Shortcut(option: true, key: "p"))
         loading = false
     }
 
@@ -158,31 +199,42 @@ final class SettingsStore: ObservableObject, @unchecked Sendable {
     }
 
     func resetToDefaults() {
-        let fresh = SettingsStore(defaults: UserDefaults(suiteName: "nd.reset.\(UUID().uuidString)")!)
-        showInMenuBar = fresh.showInMenuBar
-        launchAtLogin = fresh.launchAtLogin
-        hoverExpand = fresh.hoverExpand
-        collapseOnOutsideClick = fresh.collapseOnOutsideClick
-        panelWidth = fresh.panelWidth
-        appearance = fresh.appearance
-        reduceMotion = fresh.reduceMotion
-        clockFormat = fresh.clockFormat
-        showDate = fresh.showDate
-        showArtwork = fresh.showArtwork
-        showWeather = fresh.showWeather
-        showLyrics = fresh.showLyrics
-        showLauncher = fresh.showLauncher
-        launcherApps = fresh.launcherApps
-        spotifyPollSeconds = fresh.spotifyPollSeconds
-        clipClickAction = fresh.clipClickAction
-        clipMaxItems = fresh.clipMaxItems
-        collapseAfterCopy = fresh.collapseAfterCopy
-        statsRefreshSeconds = fresh.statsRefreshSeconds
-        showPerCore = fresh.showPerCore
-        updateCheckAutomatically = fresh.updateCheckAutomatically
-        toggleShortcut = fresh.toggleShortcut
-        saveClipShortcut = fresh.saveClipShortcut
-        playPauseShortcut = fresh.playPauseShortcut
+        // Literal defaults, matching init's fallbacks. The old
+        // implementation built a throwaway SettingsStore on a
+        // fresh UserDefaults suite and leaked that suite (a new
+        // persistent domain on every reset, never removed).
+        // `loading` suppresses the per-property save() so the
+        // whole reset persists in one write at the end.
+        loading = true
+        showInMenuBar = true
+        launchAtLogin = false
+        hoverExpand = true
+        collapseOnOutsideClick = true
+        panelWidth = 560
+        appearance = "glass"
+        reduceMotion = false
+        clockFormat = "auto"
+        showDate = true
+        showArtwork = true
+        showWeather = true
+        showLyrics = true
+        showLauncher = true
+        launcherApps = LauncherApp.defaults
+        spotifyPollSeconds = 1
+        clipClickAction = "copy"
+        clipMaxItems = 200
+        collapseAfterCopy = false
+        statsRefreshSeconds = 1
+        showPerCore = true
+        updateCheckAutomatically = true
+        // The persisted last-check time is a setting too: a
+        // reset that kept it left Settings showing a check the
+        // reset claimed to clear.
+        updateLastCheckAt = nil
+        toggleShortcut = HotkeyConflict.defaultNotchShortcut
+        saveClipShortcut = HotkeyConflict.Shortcut(option: true, shift: true, key: "v")
+        playPauseShortcut = HotkeyConflict.Shortcut(option: true, key: "p")
+        loading = false
         save()
     }
 }

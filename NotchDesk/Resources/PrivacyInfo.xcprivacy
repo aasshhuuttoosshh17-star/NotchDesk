@@ -4,22 +4,8 @@
 <dict>
 	<key>NSPrivacyAccessedAPITypes</key>
 	<array>
-		<dict>
-			<key>NSPrivacyAccessedAPIType</key>
-			<string>NSPrivacyAccessedAPICategoryFileTimestamp</string>
-			<key>NSPrivacyAccessedAPITypeReasons</key>
-			<array>
-				<string>C617.1</string>
-			</array>
-		</dict>
-		<dict>
-			<key>NSPrivacyAccessedAPIType</key>
-			<string>NSPrivacyAccessedAPICategorySystemBootTime</string>
-			<key>NSPrivacyAccessedAPITypeReasons</key>
-			<array>
-				<string>35F9.1</string>
-			</array>
-		</dict>
+		<!-- Settings and the cached weather city/reading live in
+		     UserDefaults, read only by this app (CA92.1). -->
 		<dict>
 			<key>NSPrivacyAccessedAPIType</key>
 			<string>NSPrivacyAccessedAPICategoryUserDefaults</string>
@@ -28,11 +14,7 @@
 				<string>CA92.1</string>
 			</array>
 		</dict>
-		<!-- Disk space (#37): SystemMetricsService reads free/total
-		     disk size via attributesOfFileSystem and displays it in
-		     the System panel. Reason 85F4.1 = display disk-space
-		     information to the user. Re-verify the reason code
-		     against Apple's list at the App Store phase. -->
+		<!-- Stats shows free/total disk space to the user (85F4.1). -->
 		<dict>
 			<key>NSPrivacyAccessedAPIType</key>
 			<string>NSPrivacyAccessedAPICategoryDiskSpace</string>
@@ -42,9 +24,14 @@
 			</array>
 		</dict>
 	</array>
-	<!-- Collected data: none. NotchDesk has no account and no
-	     server; everything stays on this Mac. The only network
-	     traffic is the Sparkle update check. -->
+	<!-- Collected data: none. NotchDesk has no account, no
+	     analytics and no server of its own. The only network
+	     traffic is weather (approximate coordinates to Open-Meteo
+	     and BigDataCloud), lyrics (track title/artist/album/
+	     duration to LRCLIB) and album artwork from Spotify's
+	     image CDN; updates are not configured yet, so the
+	     placeholder feed is never fetched. Nothing is used for
+	     tracking. -->
 	<key>NSPrivacyCollectedDataTypes</key>
 	<array/>
 	<key>NSPrivacyTracking</key>

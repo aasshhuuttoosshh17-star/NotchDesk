@@ -246,6 +246,10 @@ final class NotchPanel: NSPanel {
     /// The screen the panel lives on: the notched built-in display if
     /// there is one, else the built-in, else main/first. Never
     /// NSScreen.main alone (arbitrary for an accessory app).
+    /// Sendable check for nonisolated callers (AppState): NSScreen
+    /// itself must not cross out of the main actor.
+    var hasTargetScreen: Bool { targetScreen() != nil }
+
     func targetScreen() -> NSScreen? {
         let screens = NSScreen.screens
         if let notched = screens.first(where: { $0.safeAreaInsets.top > 0 }) {

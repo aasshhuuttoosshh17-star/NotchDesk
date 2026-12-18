@@ -4,10 +4,9 @@
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
-	<!-- App icon (#259): compiled from Assets.xcassets/AppIcon
-	     by actool (ASSETCATALOG_COMPILER_APPICON_NAME in the
-	     generated project). Design + Mac refinement step:
-	     docs/APP_ICON.md. -->
+	<!-- App icon: compiled from Assets.xcassets/AppIcon by actool
+	     (ASSETCATALOG_COMPILER_APPICON_NAME in the generated
+	     project). See docs/APP_ICON.md. -->
 	<key>CFBundleIconName</key>
 	<string>AppIcon</string>
 	<key>CFBundleExecutable</key>
@@ -30,31 +29,20 @@
 	<true/>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
-	<!-- No NSRemindersUsageDescription / NSScreenCaptureUsageDescription:
-	     Reminders sync and screenshots/OCR are not built in v1 (#238),
-	     so the app must not carry usage strings promising them. -->
 	<key>NSLocationUsageDescription</key>
-	<string>NotchDesk uses your approximate location only to show current weather on Home. It is sent to Open-Meteo for the forecast and never stored or tracked.</string>
+	<string>NotchDesk uses your approximate location only to show the current weather (icon, temperature and city) in the hover peek. Coordinates rounded to about 1 km are sent to Open-Meteo for the forecast and to BigDataCloud for the city name, and the last city and reading are cached on this Mac. If you decline, there is no weather.</string>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>NotchDesk controls Spotify (play, pause, skip, volume) only when you use the music controls. It does not control other apps.</string>
-	<!-- Updates (spec F26, Sparkle): SUFeedURL is a PLACEHOLDER.
-	     Ashutosh replaces it with the real appcast URL at launch
-	     (his domain — see docs/SPARKLE_SETUP.md). Until then the
-	     app reports updates as "not set up yet" and never checks,
-	     downloads or installs anything. SUPublicEDKey is
-	     deliberately NOT here: it is added only when Ashutosh
-	     generates the EdDSA keypair at launch (Sparkle
-	     generate_keys); a key that does not exist cannot be
-	     leaked, copied, or mistaken for a real one.
-	     SUEnableAutomaticChecks (#230): YES suppresses Sparkle's
-	     own second-launch "check for updates automatically?"
-	     prompt. Without it Sparkle asks the same question the
-	     Settings toggle already answers — and the app's toggle
-	     would then silently re-enable automatic checks on the
-	     next launch even if the user answered NO in Sparkle's
-	     prompt (UpdateService.init re-applies the toggle every
-	     launch). With this key the Settings toggle is the single
-	     source of truth for automatic checks. -->
+	<string>NotchDesk controls Spotify (play, pause, skip, seek) only when you use the music controls. It does not control other apps.</string>
+	<!-- Updates (Sparkle): SUFeedURL is a PLACEHOLDER. Updates are
+	     not configured yet — there is no real appcast and no
+	     SUPublicEDKey — so the app reports updates as "not set up
+	     yet" and never checks, downloads or installs anything; the
+	     placeholder address is never fetched. See
+	     docs/SPARKLE_SETUP.md for what configuring updates takes.
+	     SUEnableAutomaticChecks: YES suppresses Sparkle's own
+	     second-launch "check for updates automatically?" prompt,
+	     so the Settings toggle is the single source of truth for
+	     automatic checks once updates are configured. -->
 	<key>SUFeedURL</key>
 	<string>https://updates.notchdesk.app/appcast.xml</string>
 	<key>SUEnableAutomaticChecks</key>

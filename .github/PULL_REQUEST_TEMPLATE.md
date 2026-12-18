@@ -8,7 +8,11 @@
 
 - [ ] Core tests pass (`cd NotchDeskCore && swift test`)
 - [ ] App builds and app tests pass in Xcode (NotchDeskTests scheme)
-- [ ] No user data leaves the Mac
+- [ ] If source files were added or removed, `project.pbxproj` was
+      regenerated with `python3 scripts/generate_project.py`
+- [ ] No new network calls, and no more user data leaves the Mac
+      than the existing weather (Open-Meteo/BigDataCloud), lyrics
+      (LRCLIB) and Spotify artwork requests already send
 
 ## Related issues
 
