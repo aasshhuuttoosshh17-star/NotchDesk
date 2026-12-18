@@ -21,8 +21,7 @@ uploaded anywhere — everything is stored locally on your Mac.
   one-click Terminal and Calculator icons on Home.
 - **Live synced lyrics** — on Home, below the seek bar, the current
   line highlights and scrolls in time with the song (LRCLIB).
-- **Battery** — your MacBook (percentage, time remaining, health,
-  cycles, temperature, adapter) plus every connected device that
+- **Battery** — your MacBook plus every connected device that
   reports a battery (AirPods, headphones, mouse, keyboard), with
   percentages and charging state.
 - **File shelf** — drop screenshots, screen recordings and files
