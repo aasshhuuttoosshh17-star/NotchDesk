@@ -25,7 +25,12 @@ enum DesignTokens {
     /// (content scrolls internally beyond the cap). Width comes from
     /// Settings but is clamped so an old wide setting cannot balloon it.
     static let panelMaxHeight: CGFloat = 462
-    static let panelMaxWidth: CGFloat = 520
+    /// Home's minimum content width is ~525pt (time zone 168 + divider
+    /// and spacing 33 + artwork/buttons 288 + horizontal padding 36),
+    /// so the panel must never be narrower than 540 or the time and
+    /// tabs clip. Default 560; 600 is the widest option.
+    static let panelMinWidth: CGFloat = 540
+    static let panelMaxWidth: CGFloat = 600
     /// Header (tabs) height inside the expanded panel.
     static let expandedHeaderHeight: CGFloat = 49
     /// Tallest a scrolling tab's content area may be.
@@ -34,7 +39,8 @@ enum DesignTokens {
     }
 
     static func panelSize(width: Int, height: CGFloat, visibleFrame: NSRect) -> CGSize {
-        let w = min(CGFloat(width), panelMaxWidth, max(400, visibleFrame.width - 24))
+        let w = min(max(CGFloat(width), panelMinWidth), panelMaxWidth,
+                    max(panelMinWidth, visibleFrame.width - 24))
         let h = min(height, panelMaxHeight, max(200, visibleFrame.height - 16))
         return CGSize(width: w, height: h)
     }

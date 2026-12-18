@@ -57,25 +57,46 @@ final class AppState: ObservableObject, @unchecked Sendable {
 
     @Published var panelState: PanelState = .collapsed
     var panelVisible: Bool { panelState == .expanded }
-    @Published var tab: PanelTab = .home
-    @Published var expandedPanelSize = CGSize(width: 480, height: 462)
+    @Published var tab: PanelTab = .home {
+        didSet { if panelState == .expanded, tab != oldValue { onTabChange?() } }
+    }
+    @Published var expandedPanelSize = CGSize(width: 560, height: 275)
     /// Measured content height per tab, so the expanded panel fits
     /// its content exactly (short when empty, capped when full).
-    private(set) var tabHeights: [PanelTab: CGFloat] = [:]
+    /// Seeded with each tab's expected height so the FIRST expand
+    /// animates straight to the right size instead of overshooting
+    /// to the 462 cap and then shrinking (the visible glitch/lag).
+    private(set) var tabHeights: [PanelTab: CGFloat] = [
+        .home: 275, .clips: 340,
+        .stats: DesignTokens.panelMaxHeight,
+        .settings: DesignTokens.panelMaxHeight,
+    ]
     var onExpandedHeightChange: ((CGFloat) -> Void)?
+    var onTabChange: (() -> Void)?
 
     func reportExpandedHeight(_ height: CGFloat) {
         let clamped = min(max(height, 170), DesignTokens.panelMaxHeight)
         if abs((tabHeights[tab] ?? 0) - clamped) > 1 {
             tabHeights[tab] = clamped
         }
-        if panelState == .expanded {
+        // Only resize for a real difference; preference reports fire
+        // repeatedly during layout/animation and must not restart the
+        // frame animation over and over.
+        if panelState == .expanded,
+           abs(clamped - expandedPanelSize.height) > 2 {
             onExpandedHeightChange?(clamped)
         }
     }
 
     var expandedHeight: CGFloat {
         tabHeights[tab] ?? DesignTokens.panelMaxHeight
+    }
+
+    /// Expanded width from Settings, clamped to the range that fits
+    /// the Home layout without clipping.
+    var expandedWidth: CGFloat {
+        min(max(CGFloat(settings.panelWidth), DesignTokens.panelMinWidth),
+            DesignTokens.panelMaxWidth)
     }
     @Published var hotkeyConflictLines: [String] = []
     /// App that was frontmost before the panel took key status, so
@@ -109,6 +130,10 @@ final class AppState: ObservableObject, @unchecked Sendable {
         if !panelVisible {
             previousApp = NSWorkspace.shared.frontmostApplication
         }
+        // Publish the final size BEFORE the view swaps to expanded,
+        // so content is laid out once at its final width and never
+        // reflows/clips while the window frame animates.
+        expandedPanelSize = CGSize(width: expandedWidth, height: expandedHeight)
         panelState = .expanded
         notchPanel?.expand()
         media.setPanelExpanded(true)

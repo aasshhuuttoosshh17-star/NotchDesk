@@ -22,7 +22,7 @@ struct NotchPanelView: View {
             case .expanded: ExpandedView(appState: appState)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .preferredColorScheme(.dark)
     }
 }
@@ -97,14 +97,14 @@ struct TimeSideView: View {
         VStack(alignment: .leading, spacing: compact ? 3 : 4) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(ClockFormat.time(now, settings: appState.settings, compact: true))
-                    .font(.system(size: compact ? 42 : 52, weight: .bold, design: .rounded))
+                    .font(.system(size: compact ? 42 : 48, weight: .bold, design: .rounded))
                     .monospacedDigit()
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
                     .foregroundStyle(.white)
                 if let ampm = ClockFormat.amPm(now, settings: appState.settings) {
                     Text(ampm)
-                        .font(.system(size: compact ? 14 : 18, weight: .semibold, design: .rounded))
+                        .font(.system(size: compact ? 14 : 16, weight: .semibold, design: .rounded))
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                         .foregroundStyle(DesignTokens.secondaryText)
@@ -112,7 +112,7 @@ struct TimeSideView: View {
             }
             if appState.settings.showDate {
                 Text(compact ? ClockFormat.shortDate(now) : ClockFormat.date(now))
-                    .font(.system(size: compact ? 12 : 14, weight: .medium))
+                    .font(.system(size: compact ? 12 : 13, weight: .medium))
                     .foregroundStyle(DesignTokens.secondaryText)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
@@ -238,12 +238,6 @@ struct SpotifyNowPlayingView: View {
                             media.togglePlayPause()
                         }
                         transportButton("forward.fill", size: compact ? 17 : 20) { media.next() }
-                        if !compact {
-                            toggleButton("shuffle", active: track.shuffling,
-                                         enabled: track.shuffleEnabled) { media.toggleShuffle() }
-                            toggleButton("repeat", active: track.repeating,
-                                         enabled: track.repeatEnabled) { media.toggleRepeat() }
-                        }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -264,6 +258,10 @@ struct SpotifyNowPlayingView: View {
             .foregroundStyle(DesignTokens.tertiaryText)
             if !compact {
                 HStack(spacing: 8) {
+                    toggleButton("shuffle", active: track.shuffling,
+                                 enabled: track.shuffleEnabled) { media.toggleShuffle() }
+                    toggleButton("repeat", active: track.repeating,
+                                 enabled: track.repeatEnabled) { media.toggleRepeat() }
                     Image(systemName: "speaker.fill")
                         .font(.system(size: 11))
                         .foregroundStyle(DesignTokens.tertiaryText)
@@ -386,6 +384,10 @@ struct ExpandedView: View {
             }
             .frame(maxWidth: .infinity)
         }
+        // Fixed at the final panel width from the first frame, so
+        // content never reflows or clips while the window animates
+        // from hover size to expanded size.
+        .frame(width: appState.expandedPanelSize.width - 2) // minus .padding(1) below
         .background(GeometryReader { geo in
             Color.clear.preference(key: ContentHeightKey.self,
                                    value: geo.size.height)
@@ -447,7 +449,7 @@ struct HomeView: View {
     var body: some View {
         HStack(alignment: .center, spacing: 16) {
             TimeSideView(appState: appState, compact: false)
-            Divider().frame(height: 168).overlay(DesignTokens.cardBorder)
+            Divider().frame(height: 176).overlay(DesignTokens.cardBorder)
             SpotifyNowPlayingView(appState: appState, compact: false)
         }
         .padding(.horizontal, 18)
@@ -466,6 +468,13 @@ struct ContentHeightKey: PreferenceKey {
 
 /// Scroll view whose height fits its content, up to a cap; beyond the
 /// cap the content scrolls internally and the panel never grows taller.
+private struct FittingHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
 struct FittingScroll<Content: View>: View {
     var maxHeight: CGFloat
     @ViewBuilder var content: Content
@@ -475,12 +484,12 @@ struct FittingScroll<Content: View>: View {
         ScrollView {
             content
                 .background(GeometryReader { geo in
-                    Color.clear.preference(key: ContentHeightKey.self,
+                    Color.clear.preference(key: FittingHeightKey.self,
                                            value: geo.size.height)
                 })
         }
         .frame(height: measured > 0 ? min(measured, maxHeight) : nil)
-        .onPreferenceChange(ContentHeightKey.self) { measured = $0 }
+        .onPreferenceChange(FittingHeightKey.self) { measured = $0 }
     }
 }
 
@@ -525,7 +534,7 @@ enum ClockFormat {
 
     static func date(_ date: Date) -> String {
         let f = DateFormatter()
-        f.dateFormat = "EEEE, d MMMM yyyy"
+        f.dateFormat = "EEE, d MMMM yyyy"
         return f.string(from: date)
     }
 }

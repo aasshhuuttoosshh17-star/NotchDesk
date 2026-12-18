@@ -67,6 +67,12 @@ final class NotchPanel: NSPanel {
     private var allowsKey = false
     private nonisolated(unsafe) var outsideClickMonitor: Any?
     private var hoverWork: DispatchWorkItem?
+    /// Frame-animation bookkeeping: height reports that arrive while
+    /// an animation is running are coalesced and applied once after
+    /// it settles, instead of restarting the animation repeatedly
+    /// (which read as lag/glitching during expansion).
+    private var animatingUntil = Date.distantPast
+    private var pendingHeightWork: DispatchWorkItem?
     private nonisolated(unsafe) var screenObserver: NSObjectProtocol?
 
     override var canBecomeKey: Bool { allowsKey }
@@ -113,13 +119,30 @@ final class NotchPanel: NSPanel {
 
         // Content-fit: SwiftUI reports the expanded content height;
         // resize the window to match (top edge stays under the notch).
+        // Reports during a running frame animation are coalesced and
+        // applied once it settles — never restart mid-animation.
         appState.onExpandedHeightChange = { [weak self] height in
+            guard let self, self.state == .expanded else { return }
+            let delay = self.animatingUntil.timeIntervalSinceNow
+            if delay > 0 {
+                self.pendingHeightWork?.cancel()
+                let work = DispatchWorkItem { [weak self] in
+                    self?.applyExpandedHeight(height)
+                }
+                self.pendingHeightWork = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay + 0.02,
+                                              execute: work)
+            } else {
+                self.applyExpandedHeight(height)
+            }
+        }
+        // Tab switch: animate straight to that tab's remembered (or
+        // seeded) height in the same motion, instead of swapping
+        // content at the old height and correcting afterwards.
+        appState.onTabChange = { [weak self] in
             guard let self, self.state == .expanded,
                   let screen = self.targetScreen() else { return }
-            let size = DesignTokens.panelSize(
-                width: self.appState.settings.panelWidth,
-                height: height, visibleFrame: screen.visibleFrame)
-            guard abs(size.height - self.frame.height) > 1 else { return }
+            let size = self.size(for: .expanded, on: screen)
             self.appState.expandedPanelSize = size
             self.animateFrame(to: self.frame(for: size, on: screen))
         }
@@ -261,11 +284,26 @@ final class NotchPanel: NSPanel {
         }
     }
 
+    private func applyExpandedHeight(_ height: CGFloat) {
+        guard state == .expanded, let screen = targetScreen() else { return }
+        let size = DesignTokens.panelSize(
+            width: appState.settings.panelWidth,
+            height: height, visibleFrame: screen.visibleFrame)
+        guard abs(size.height - frame.height) > 2 else {
+            appState.expandedPanelSize = size
+            return
+        }
+        appState.expandedPanelSize = size
+        animateFrame(to: frame(for: size, on: screen))
+    }
+
     private func animateFrame(to target: NSRect) {
         if DesignTokens.reduceMotion {
+            animatingUntil = .distantPast
             setFrame(target, display: true)
             return
         }
+        animatingUntil = Date().addingTimeInterval(0.24)
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.22
             context.timingFunction = CAMediaTimingFunction(name: .easeOut)

@@ -56,7 +56,7 @@ struct SettingsPanelView: View {
             toggle("Show time + Spotify when hovering the notch", $settings.hoverExpand)
             toggle("Close when clicking outside", $settings.collapseOnOutsideClick)
             picker("Panel width", selection: $settings.panelWidth,
-                   options: [(440, "Compact · 440"), (480, "Regular · 480"), (520, "Wide · 520")])
+                   options: [(540, "Compact · 540"), (560, "Regular · 560"), (600, "Wide · 600")])
         }
     }
 
