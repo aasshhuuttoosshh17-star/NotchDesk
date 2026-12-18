@@ -138,7 +138,7 @@ struct LyricsView: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .frame(height: 140)
+        .frame(height: 70)
         .onReceive(timer) { tick in
             guard media.track?.isPlaying == true else { return }
             now = tick
