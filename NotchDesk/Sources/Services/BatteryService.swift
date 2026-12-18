@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import IOKit.ps
 
@@ -5,6 +6,16 @@ import IOKit.ps
 /// reports one (AirPods, Bluetooth headphones, mouse, keyboard…),
 /// read from IOKit power sources — the same data `pmset -g accps`
 /// and System Settings show. No permission needed.
+///
+/// The public `IOPSCopyPowerSourcesInfo()` snapshot contains only
+/// the Mac's own battery (verified on device Dec 18, 2026: the
+/// list held InternalBattery-0 alone while `pmset -g accps`
+/// showed the connected headphones). Accessories live in the
+/// by-type snapshots behind `IOPSCopyPowerSourcesByType`, which
+/// IOKit exports but does not declare in its headers — the same
+/// entry point `pmset -g accps` uses. It is resolved with dlsym
+/// at runtime, so if a future macOS removes it, accessories
+/// simply stop appearing and the Mac battery keeps working.
 ///
 /// Live updates: an IOPS run-loop notification fires the moment a
 /// device connects, disconnects, or changes level, so the tab
@@ -79,17 +90,74 @@ final class BatteryService: ObservableObject, @unchecked Sendable {
 
     // MARK: - Reading power sources
 
-    private static func readDevices() -> [Device] {
-        guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
-              let list = IOPSCopyPowerSourcesList(info)?
-                .takeRetainedValue() as? [CFTypeRef] else {
-            return []
+    /// `IOPSCopyPowerSourcesByType(Int32) -> CFTypeRef?` — the
+    /// undeclared IOKit export behind `pmset -g accps`. The type
+    /// argument selects which family of sources the snapshot
+    /// holds (system battery, UPS, accessories…); the accessory
+    /// value is `kIOPSSourceForAccessories` in Apple's private
+    /// header. Resolved once via dlsym; nil if unavailable.
+    private typealias CopyPowerSourcesByType =
+        @convention(c) (Int32) -> Unmanaged<CFTypeRef>?
+
+    private static let copyPowerSourcesByType: CopyPowerSourcesByType? = {
+        let handle = dlopen(
+            "/System/Library/Frameworks/IOKit.framework/IOKit",
+            RTLD_NOW)
+        guard let symbol = dlsym(handle, "IOPSCopyPowerSourcesByType")
+        else { return nil }
+        return unsafeBitCast(symbol, to: CopyPowerSourcesByType.self)
+    }()
+
+    /// Every power-source description macOS will give us: the
+    /// public snapshot first (the Mac's own battery), then the
+    /// by-type snapshots, which are where accessories live. The
+    /// exact accessory type value isn't public and reports of it
+    /// differ between macOS versions, so a small range of type
+    /// values is queried and the results merged — a type with no
+    /// sources returns an empty snapshot, and duplicates across
+    /// snapshots are removed by Power Source ID in `readDevices`.
+    private static func allDescriptions() -> [[String: Any]] {
+        var snapshots: [CFTypeRef] = []
+        if let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue() {
+            snapshots.append(info)
         }
+        if let copyByType = copyPowerSourcesByType {
+            for type: Int32 in 0...7 {
+                if let info = copyByType(type)?.takeRetainedValue() {
+                    snapshots.append(info)
+                }
+            }
+        }
+        var descriptions: [[String: Any]] = []
+        for info in snapshots {
+            guard let list = IOPSCopyPowerSourcesList(info)?
+                .takeRetainedValue() as? [CFTypeRef] else { continue }
+            for source in list {
+                if let desc = IOPSGetPowerSourceDescription(info, source)?
+                    .takeUnretainedValue() as? [String: Any] {
+                    descriptions.append(desc)
+                }
+            }
+        }
+        return descriptions
+    }
+
+    private static func readDevices() -> [Device] {
         var devices: [Device] = []
         var seenIDs: Set<String> = []
-        for source in list {
-            guard let desc = IOPSGetPowerSourceDescription(info, source)?
-                .takeUnretainedValue() as? [String: Any] else { continue }
+        var seenSourceIDs: Set<String> = []
+        for desc in allDescriptions() {
+            // The same source can appear in several snapshots
+            // (e.g. the internal battery in the public snapshot
+            // and again in a by-type one). First sighting wins —
+            // the public snapshot is read first, so its adjusted
+            // percentage is the one kept.
+            let sourceID = numberValue(desc, "Power Source ID")
+                .map { "id:\(Int($0))" }
+                ?? "name:\(stringValue(desc, "Name") ?? "")|"
+                    + "\(stringValue(desc, "Type") ?? "")"
+            if seenSourceIDs.contains(sourceID) { continue }
+            seenSourceIDs.insert(sourceID)
             // Skip only an explicit "not present". A missing or
             // oddly-typed value must not hide a connected device.
             if boolValue(desc, (kIOPSIsPresentKey as String), "Is Present") == false {
