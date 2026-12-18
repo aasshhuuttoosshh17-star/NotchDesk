@@ -57,13 +57,13 @@ struct HoverView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(alignment: .center, spacing: 14) {
+            HStack(alignment: .center, spacing: 16) {
                 TimeSideView(appState: appState, compact: true)
-                Divider().frame(height: 72).overlay(DesignTokens.cardBorder)
+                Divider().frame(height: 96).overlay(DesignTokens.cardBorder)
                 SpotifyNowPlayingView(appState: appState, compact: true)
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 12)
+            .padding(.horizontal, 18)
+            .padding(.top, 14)
             .frame(maxHeight: .infinity)
             Button {
                 appState.expandPanel()
@@ -94,36 +94,31 @@ struct TimeSideView: View {
     private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: compact ? 1 : 3) {
-            HStack(alignment: .firstTextBaseline, spacing: 5) {
+        VStack(alignment: .leading, spacing: compact ? 3 : 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(ClockFormat.time(now, settings: appState.settings, compact: true))
-                    .font(.system(size: compact ? 29 : 44, weight: .semibold, design: .rounded))
+                    .font(.system(size: compact ? 42 : 52, weight: .bold, design: .rounded))
                     .monospacedDigit()
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
                     .foregroundStyle(.white)
                 if let ampm = ClockFormat.amPm(now, settings: appState.settings) {
                     Text(ampm)
-                        .font(.system(size: compact ? 12 : 17, weight: .semibold, design: .rounded))
+                        .font(.system(size: compact ? 14 : 18, weight: .semibold, design: .rounded))
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                         .foregroundStyle(DesignTokens.secondaryText)
                 }
-                if !compact && appState.settings.showSeconds {
-                    Text(ClockFormat.seconds(now))
-                        .font(.system(size: 24, weight: .medium, design: .rounded))
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .foregroundStyle(DesignTokens.tertiaryText)
-                }
             }
-            Text(compact ? ClockFormat.shortDate(now) : ClockFormat.date(now))
-                .font(.system(size: compact ? 11 : 14, weight: .medium))
-                .foregroundStyle(DesignTokens.secondaryText)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
+            if appState.settings.showDate {
+                Text(compact ? ClockFormat.shortDate(now) : ClockFormat.date(now))
+                    .font(.system(size: compact ? 12 : 14, weight: .medium))
+                    .foregroundStyle(DesignTokens.secondaryText)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
         }
+        .frame(width: compact ? 138 : 168, alignment: .leading)
         .onReceive(timer) { now = $0 }
     }
 }
@@ -194,7 +189,7 @@ struct SpotifyNowPlayingView: View {
             }
         case .hasTrack, .notRunning:
             HStack(spacing: 10) {
-                artwork(size: compact ? 44 : 64)
+                artwork(size: compact ? 78 : 96)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(media.spotifyRunning ? "Nothing playing" : "Spotify isn't running")
                         .font(.system(size: compact ? 13 : 15, weight: .semibold))
@@ -214,33 +209,44 @@ struct SpotifyNowPlayingView: View {
 
     private func trackView(_ track: MediaService.Track) -> some View {
         let position = seeking ?? MediaService.interpolatedPosition(of: track, now: now)
-        return VStack(alignment: .leading, spacing: compact ? 5 : 10) {
-            HStack(spacing: compact ? 10 : 14) {
-                artwork(size: compact ? 44 : 72)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(track.title)
-                        .font(.system(size: compact ? 13 : 17, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(compact ? 1 : 2)
-                    Text(track.artist)
-                        .font(.system(size: compact ? 11 : 13))
-                        .foregroundStyle(DesignTokens.secondaryText)
-                        .lineLimit(1)
-                    if !compact && !track.album.isEmpty {
-                        Text(track.album)
-                            .font(.system(size: 12))
-                            .foregroundStyle(DesignTokens.tertiaryText)
+        return VStack(alignment: .leading, spacing: compact ? 8 : 12) {
+            HStack(alignment: .center, spacing: compact ? 14 : 16) {
+                artwork(size: compact ? 78 : 96)
+                VStack(alignment: .leading, spacing: compact ? 8 : 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(track.title)
+                            .font(.system(size: compact ? 16 : 19, weight: .bold))
+                            .foregroundStyle(.white)
                             .lineLimit(1)
+                            .truncationMode(.tail)
+                        Text(track.artist)
+                            .font(.system(size: compact ? 12.5 : 14, weight: .medium))
+                            .foregroundStyle(DesignTokens.secondaryText)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        if !compact && !track.album.isEmpty {
+                            Text(track.album)
+                                .font(.system(size: 12))
+                                .foregroundStyle(DesignTokens.tertiaryText)
+                                .lineLimit(1)
+                        }
+                    }
+                    HStack(spacing: compact ? 10 : 16) {
+                        transportButton("backward.fill", size: compact ? 17 : 20) { media.previous() }
+                        transportButton(track.isPlaying ? "pause.fill" : "play.fill",
+                                        size: compact ? 24 : 30) {
+                            media.togglePlayPause()
+                        }
+                        transportButton("forward.fill", size: compact ? 17 : 20) { media.next() }
+                        if !compact {
+                            toggleButton("shuffle", active: track.shuffling,
+                                         enabled: track.shuffleEnabled) { media.toggleShuffle() }
+                            toggleButton("repeat", active: track.repeating,
+                                         enabled: track.repeatEnabled) { media.toggleRepeat() }
+                        }
                     }
                 }
-                Spacer(minLength: 0)
-                if compact {
-                    transportButton("backward.fill", size: 14) { media.previous() }
-                    transportButton(track.isPlaying ? "pause.fill" : "play.fill", size: 19) {
-                        media.togglePlayPause()
-                    }
-                    transportButton("forward.fill", size: 14) { media.next() }
-                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             HStack(spacing: 6) {
                 Text(StatsFormat.trackTime(position))
@@ -257,19 +263,6 @@ struct SpotifyNowPlayingView: View {
             .monospacedDigit()
             .foregroundStyle(DesignTokens.tertiaryText)
             if !compact {
-                HStack(spacing: 14) {
-                    toggleButton("shuffle", active: track.shuffling,
-                                 enabled: track.shuffleEnabled) { media.toggleShuffle() }
-                    Spacer()
-                    transportButton("backward.fill", size: 20) { media.previous() }
-                    transportButton(track.isPlaying ? "pause.fill" : "play.fill", size: 30) {
-                        media.togglePlayPause()
-                    }
-                    transportButton("forward.fill", size: 20) { media.next() }
-                    Spacer()
-                    toggleButton("repeat", active: track.repeating,
-                                 enabled: track.repeatEnabled) { media.toggleRepeat() }
-                }
                 HStack(spacing: 8) {
                     Image(systemName: "speaker.fill")
                         .font(.system(size: 11))
@@ -454,7 +447,7 @@ struct HomeView: View {
     var body: some View {
         HStack(alignment: .center, spacing: 16) {
             TimeSideView(appState: appState, compact: false)
-            Divider().frame(height: 150).overlay(DesignTokens.cardBorder)
+            Divider().frame(height: 168).overlay(DesignTokens.cardBorder)
             SpotifyNowPlayingView(appState: appState, compact: false)
         }
         .padding(.horizontal, 18)
@@ -521,13 +514,6 @@ enum ClockFormat {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "a"
-        return f.string(from: date)
-    }
-
-    static func seconds(_ date: Date) -> String {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = "ss"
         return f.string(from: date)
     }
 

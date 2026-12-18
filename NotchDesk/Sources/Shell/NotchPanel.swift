@@ -190,7 +190,7 @@ final class NotchPanel: NSPanel {
     private func hoverSize(on screen: NSScreen) -> CGSize {
         let geo = NotchGeometry.forScreen(screen)
         let width = geo.hasNotch
-            ? min(max(geo.notchRect.width + 220, 396), DesignTokens.hoverMaxWidth)
+            ? min(max(geo.notchRect.width + 300, 460), DesignTokens.hoverMaxWidth)
             : DesignTokens.hoverMaxWidth
         return CGSize(width: width, height: DesignTokens.hoverHeight)
     }

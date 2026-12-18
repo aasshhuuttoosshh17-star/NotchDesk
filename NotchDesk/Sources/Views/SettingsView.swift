@@ -73,7 +73,6 @@ struct SettingsPanelView: View {
         section("Clock") {
             picker("Time format", selection: $settings.clockFormat,
                    options: [("auto", "Automatic (locale)"), ("12", "12-hour"), ("24", "24-hour")])
-            toggle("Show seconds", $settings.showSeconds)
             toggle("Show date", $settings.showDate)
         }
     }

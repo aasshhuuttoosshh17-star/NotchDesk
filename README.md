@@ -16,8 +16,7 @@ uploaded anywhere — everything is stored locally on your Mac.
   previous, a seek bar, shuffle, repeat and Spotify's own volume.
   Controlled locally with Apple Events; no Spotify account or Premium
   needed. macOS will ask once for permission to control Spotify.
-- **A big clock** — large, glanceable time and date, 12/24-hour,
-  optional seconds.
+- **A big clock** — large, glanceable time and date, 12/24-hour.
 - **Saved clips** — a clipboard you feed yourself. Nothing is captured
   automatically: copy something, press "Save current clipboard" (or
   ⌥⇧V), and it's there to reuse later. Pin and rename clips;

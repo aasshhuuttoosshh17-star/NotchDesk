@@ -15,10 +15,11 @@ enum DesignTokens {
     static let pillHeight: CGFloat = 6
     static let pillFallbackWidth: CGFloat = 190
 
-    /// Hover peek: time on the left, Spotify on the right, down-arrow
-    /// below. Wide enough that the time never wraps.
-    static let hoverHeight: CGFloat = 122
-    static let hoverMaxWidth: CGFloat = 420
+    /// Hover peek, three zones: big time (left), artwork (middle),
+    /// title/artist over transport buttons (right), seek bar below
+    /// the music zones, down-arrow centred at the bottom.
+    static let hoverHeight: CGFloat = 154
+    static let hoverMaxWidth: CGFloat = 500
 
     /// Expanded panel: height fits content exactly, capped here
     /// (content scrolls internally beyond the cap). Width comes from
