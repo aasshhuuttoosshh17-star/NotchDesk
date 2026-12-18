@@ -40,17 +40,24 @@ final class LyricsService: ObservableObject, @unchecked Sendable {
     private var failedAt: [String: Date] = [:]
     private static let failureCooldown: TimeInterval = 60
     private var fetchingKey: String?
+    /// Bumped on clearCache: a fetch started before
+    /// delete-all can neither repopulate the cache nor
+    /// publish state when it lands afterwards.
+    private var generation = 0
     private var isActive = false
     private var currentTrack: MediaService.Track?
 
-    /// Delete-all-data: forget every cached lyric and failure.
-    /// An in-flight fetch may still land for the current track;
-    /// it re-derives from the live track, like a fresh launch.
+    /// Delete-all-data: forget every cached lyric and
+    /// failure. The generation bump drops any in-flight
+    /// fetch on completion, so nothing deleted reappears;
+    /// the next activation fetches fresh, like a new launch.
     func clearCache() {
+        generation += 1
         cache.removeAll()
         cacheOrder.removeAll()
         failedAt.removeAll()
-        if state != .loading { state = .idle }
+        fetchingKey = nil
+        state = .idle
     }
 
     /// Home appeared/disappeared. Fetching only happens while active.
@@ -103,15 +110,24 @@ final class LyricsService: ObservableObject, @unchecked Sendable {
         guard isActive, let track = currentTrack,
               let key = trackKey, cache[key] == nil,
               fetchingKey != key else { return }
+        // Empty-metadata placeholder: searching LRCLIB for
+        // "Unknown track" can only return some other song's
+        // lyrics, cached under this track's key.
+        guard !track.title.isEmpty,
+              track.title != "Unknown track" else {
+            if state != .idle { state = .idle }
+            return
+        }
         if let failed = failedAt[key],
            Date().timeIntervalSince(failed) < Self.failureCooldown {
             return
         }
         fetchingKey = key
         state = .loading
+        let gen = generation
         fetch(track: track) { [weak self] result in
             DispatchQueue.main.async {
-                guard let self else { return }
+                guard let self, self.generation == gen else { return }
                 if self.fetchingKey == key { self.fetchingKey = nil }
                 switch result {
                 case .resolved(let resolved):
@@ -157,9 +173,12 @@ final class LyricsService: ObservableObject, @unchecked Sendable {
                        completion: @escaping @Sendable (FetchResult) -> Void) {
         var components = URLComponents(string: "https://lrclib.net/api/get")!
         components.queryItems = [
-            URLQueryItem(name: "track_name", value: track.title),
-            URLQueryItem(name: "artist_name", value: track.artist),
-            URLQueryItem(name: "album_name", value: track.album),
+            URLQueryItem(name: "track_name",
+                         value: String(track.title.prefix(200))),
+            URLQueryItem(name: "artist_name",
+                         value: String(track.artist.prefix(200))),
+            URLQueryItem(name: "album_name",
+                         value: String(track.album.prefix(200))),
             URLQueryItem(name: "duration",
                          value: String(Int(Self.safeDuration(track).rounded()))),
         ]
@@ -169,8 +188,9 @@ final class LyricsService: ObservableObject, @unchecked Sendable {
         }
         request(url) { [weak self] data, status in
             guard let self else { return }
-            if status == 200, let data,
+            if status == 200, let data, data.count <= 2_000_000,
                let decoded = try? JSONDecoder().decode(Response.self, from: data),
+               Self.matches(decoded, track: track),
                let state = Self.state(from: decoded) {
                 completion(.resolved(state))
                 return
@@ -193,8 +213,10 @@ final class LyricsService: ObservableObject, @unchecked Sendable {
                         completion: @escaping @Sendable (FetchResult) -> Void) {
         var components = URLComponents(string: "https://lrclib.net/api/search")!
         components.queryItems = [
-            URLQueryItem(name: "track_name", value: track.title),
-            URLQueryItem(name: "artist_name", value: track.artist),
+            URLQueryItem(name: "track_name",
+                         value: String(track.title.prefix(200))),
+            URLQueryItem(name: "artist_name",
+                         value: String(track.artist.prefix(200))),
         ]
         guard let url = components.url else {
             completion(.transientFailure)
@@ -205,13 +227,19 @@ final class LyricsService: ObservableObject, @unchecked Sendable {
                 completion(.resolved(.notFound))
                 return
             }
-            guard status == 200, let data,
-                  let results = try? JSONDecoder().decode([Response].self, from: data)
+            guard status == 200, let data, data.count <= 2_000_000,
+                  let decoded = try? JSONDecoder().decode([Response].self, from: data)
             else {
                 // No response, rate limit, server error or a
                 // malformed body: transient, never notFound.
                 completion(.transientFailure)
                 return
+            }
+            // Title/artist sanity: a search hit for a
+            // different song (same-ish duration) must never
+            // be shown as this track's lyrics.
+            let results = decoded.filter {
+                Self.matches($0, track: track)
             }
             guard !results.isEmpty else {
                 completion(.resolved(.notFound))
@@ -249,8 +277,44 @@ final class LyricsService: ObservableObject, @unchecked Sendable {
         request.timeoutInterval = 12
         URLSession.shared.dataTask(with: request) { data, response, error in
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            // Response cap: lyrics are tens of KB; anything
+            // past 2 MB is not a lyrics answer we will parse.
+            if let data, data.count > 2_000_000 {
+                completion(nil, 0)
+                return
+            }
             completion(error == nil ? data : nil, status)
         }.resume()
+    }
+
+    /// Loose identity check between an LRCLIB answer and
+    /// the Spotify track: normalised title must match (or
+    /// contain / be contained, for "(feat. ...)" suffixes),
+    /// and so must the artist when both sides name one.
+    /// Missing fields cannot disprove a match.
+    private static func matches(_ response: Response,
+                                track: MediaService.Track) -> Bool {
+        func normalised(_ value: String) -> String {
+            value.lowercased()
+                .components(separatedBy: CharacterSet.alphanumerics.inverted)
+                .filter { !$0.isEmpty }
+                .joined(separator: " ")
+        }
+        func compatible(_ a: String, _ b: String) -> Bool {
+            let x = normalised(a), y = normalised(b)
+            if x.isEmpty || y.isEmpty { return true }
+            return x == y || x.contains(y) || y.contains(x)
+        }
+        if let name = response.trackName,
+           !compatible(name, track.title) {
+            return false
+        }
+        if let artist = response.artistName,
+           !track.artist.isEmpty,
+           !compatible(artist, track.artist) {
+            return false
+        }
+        return true
     }
 
     private static func state(from response: Response) -> State? {
@@ -262,8 +326,10 @@ final class LyricsService: ObservableObject, @unchecked Sendable {
         if let plain = response.plainLyrics, !plain.isEmpty {
             let lines = plain
                 .components(separatedBy: .newlines)
+                .prefix(2_000)
                 .enumerated()
-                .map { Line(id: $0.offset, time: nil, text: $0.element) }
+                .map { Line(id: $0.offset, time: nil,
+                            text: String($0.element.prefix(500))) }
             if !lines.isEmpty { return .plain(lines) }
         }
         return nil
@@ -271,9 +337,23 @@ final class LyricsService: ObservableObject, @unchecked Sendable {
 
     /// Parses "[mm:ss.xx] text" lines. Lines may carry several
     /// timestamps; each becomes its own entry. Sorted by time.
+    /// An "[offset:±ms]" tag shifts every line (positive =
+    /// lyrics sooner, so it is subtracted), clamped to
+    /// ±10 s; other metadata tags are ignored.
     static func parseLRC(_ text: String) -> [Line] {
+        var offsetSeconds = 0.0
         var parsed: [(time: Double, text: String)] = []
-        for rawLine in text.components(separatedBy: .newlines) {
+        for rawLine in text.components(separatedBy: .newlines)
+            .prefix(5_000) {
+            if rawLine.hasPrefix("[offset:"),
+               let close = rawLine.firstIndex(of: "]") {
+                let value = rawLine[
+                    rawLine.index(rawLine.startIndex, offsetBy: 8)..<close]
+                if let ms = Double(value), ms.isFinite {
+                    offsetSeconds = min(max(ms, -10_000), 10_000) / 1_000
+                }
+                continue
+            }
             var rest = Substring(rawLine)
             var times: [Double] = []
             while rest.hasPrefix("["),
@@ -284,12 +364,15 @@ final class LyricsService: ObservableObject, @unchecked Sendable {
                 rest = rest[rest.index(after: close)...]
             }
             guard !times.isEmpty else { continue }
-            let lyric = rest.trimmingCharacters(in: .whitespaces)
-            for time in times {
+            let lyric = String(
+                rest.trimmingCharacters(in: .whitespaces).prefix(500))
+            for time in times where parsed.count < 5_000 {
                 parsed.append((time, lyric))
             }
         }
         return parsed
+            .map { (time: max(0, $0.time - offsetSeconds),
+                    text: $0.text) }
             .sorted { $0.time < $1.time }
             .enumerated()
             .map { Line(id: $0.offset, time: $0.element.time,

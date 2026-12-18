@@ -16,6 +16,28 @@ final class HotkeyManager: @unchecked Sendable {
     /// registerDefaults (reset/delete-all).
     private(set) var lastRebindError: String?
     var onFailuresChanged: (() -> Void)?
+    /// True while the Settings recorder is capturing keys:
+    /// every global hotkey is unregistered, so pressing the
+    /// current toggle combination to re-record it (or any
+    /// bound combination) cannot fire the action mid-record.
+    /// Bindings in Settings are untouched; resume
+    /// re-registers from them.
+    private var suspendedForRecording = false
+
+    func suspendForRecording() {
+        guard !suspendedForRecording else { return }
+        suspendedForRecording = true
+        for action in Action.allCases { unregister(action: action) }
+    }
+
+    func resumeAfterRecording() {
+        guard suspendedForRecording else { return }
+        suspendedForRecording = false
+        for action in Action.allCases {
+            register(action: action, shortcut: shortcut(for: action))
+        }
+        onFailuresChanged?()
+    }
 
     init(appState: AppState) { self.appState = appState }
 
@@ -116,6 +138,11 @@ final class HotkeyManager: @unchecked Sendable {
         guard Self.keyCode(for: shortcut.key) != nil else {
             return refuse("That key can't be used as a shortcut — try a letter, number or function key.")
         }
+        // A rebind ends any recording suspension first, so
+        // the other actions are live again whatever happens
+        // to this one. (The recorder normally resumes before
+        // calling here; this is the guarantee.)
+        resumeAfterRecording()
         guard installHandlerOnce() else {
             return refuse("Hotkeys couldn't be set up — \(action.title) keeps its current shortcut.")
         }
@@ -218,6 +245,14 @@ final class HotkeyManager: @unchecked Sendable {
 
     private func register(action: Action, shortcut: HotkeyConflict.Shortcut) {
         unregister(action: action)
+        // Reset/delete-all during recording revalidates and
+        // persists bindings but must not re-arm global
+        // hotkeys under the recorder; resume registers the
+        // persisted bindings when recording ends.
+        if suspendedForRecording {
+            hotKeyRefs[action] = nil
+            return
+        }
         if let ref = registerRaw(id: action.rawValue, shortcut: shortcut) {
             hotKeyRefs[action] = ref
             failedActions.remove(action)

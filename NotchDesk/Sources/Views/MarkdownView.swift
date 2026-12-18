@@ -22,8 +22,19 @@ struct MarkdownView: View {
     /// Which code block was just copied (for the checkmark).
     @State private var copiedBlock: Int?
 
+    // Display caps: a pathological reply (huge table, endless
+    // list) must not hang layout in the fixed panel. The full
+    // text stays copyable via the message copy button.
+    private static let maxBlocks = 200
+    private static let maxTableRows = 100
+    private static let maxTableColumns = 12
+    private static let maxListItems = 500
+    private static let maxDisplayChars = 200_000
+    private static let truncatedNote =
+        "[Reply truncated for display — use the copy button for the full text.]"
+
     var body: some View {
-        let blocks = Self.parse(text)
+        let blocks = Self.cachedParse(text)
         VStack(alignment: .leading, spacing: 8) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
                 blockView(block, index: index)
@@ -46,6 +57,32 @@ struct MarkdownView: View {
         case table(header: [String], alignments: [Alignment],
                    rows: [[String]])
         case rule
+    }
+
+    /// Parse cache keyed by the full text: settled messages
+    /// re-render on every streaming flush of a newer reply,
+    /// and re-parsing each one every time is the scroll lag.
+    /// Bounded count/cost; streaming variants evict quickly.
+    private final class BlockBox {
+        let blocks: [Block]
+        init(_ blocks: [Block]) { self.blocks = blocks }
+    }
+    private static let parseCache: NSCache<NSString, BlockBox> = {
+        let cache = NSCache<NSString, BlockBox>()
+        cache.countLimit = 24
+        cache.totalCostLimit = 8 * 1024 * 1024
+        return cache
+    }()
+
+    private static func cachedParse(_ text: String) -> [Block] {
+        let key = text as NSString
+        if let cached = parseCache.object(forKey: key) {
+            return cached.blocks
+        }
+        let blocks = parse(text)
+        parseCache.setObject(BlockBox(blocks), forKey: key,
+                             cost: text.utf8.count)
+        return blocks
     }
 
     @ViewBuilder
@@ -233,7 +270,29 @@ struct MarkdownView: View {
     /// Inline markdown via AttributedString, then theme the runs
     /// it found: code and links in the green accent. Falls back
     /// to plain text — a styling failure must never eat content.
+    private final class InlineBox {
+        let value: AttributedString
+        init(_ value: AttributedString) { self.value = value }
+    }
+    private static let inlineCache: NSCache<NSString, InlineBox> = {
+        let cache = NSCache<NSString, InlineBox>()
+        cache.countLimit = 256
+        cache.totalCostLimit = 4 * 1024 * 1024
+        return cache
+    }()
+
     private static func inline(_ string: String) -> AttributedString {
+        let key = string as NSString
+        if let cached = inlineCache.object(forKey: key) {
+            return cached.value
+        }
+        let result = parseInline(string)
+        inlineCache.setObject(InlineBox(result), forKey: key,
+                              cost: string.utf8.count)
+        return result
+    }
+
+    private static func parseInline(_ string: String) -> AttributedString {
         guard var attributed = try? AttributedString(
             markdown: string,
             options: AttributedString.MarkdownParsingOptions(
@@ -243,13 +302,23 @@ struct MarkdownView: View {
         }
         var codeRanges: [Range<AttributedString.Index>] = []
         var linkRanges: [Range<AttributedString.Index>] = []
+        var unsafeLinkRanges: [Range<AttributedString.Index>] = []
         for run in attributed.runs {
             if let intent = run.inlinePresentationIntent,
                intent.contains(.code) {
                 codeRanges.append(run.range)
             }
-            if run.link != nil {
-                linkRanges.append(run.range)
+            if let link = run.link {
+                // Allowlist: model output is untrusted text.
+                // Only http/https stay clickable; file:, app
+                // schemes, javascript: etc. render as plain
+                // text (the words remain, the trap doesn't).
+                let scheme = link.scheme?.lowercased()
+                if scheme == "http" || scheme == "https" {
+                    linkRanges.append(run.range)
+                } else {
+                    unsafeLinkRanges.append(run.range)
+                }
             }
         }
         for range in codeRanges {
@@ -262,6 +331,9 @@ struct MarkdownView: View {
             attributed[range].foregroundColor = DesignTokens.spotifyGreen
             attributed[range].underlineStyle = .single
         }
+        for range in unsafeLinkRanges {
+            attributed[range].link = nil
+        }
         return attributed
     }
 
@@ -270,7 +342,13 @@ struct MarkdownView: View {
     /// Line-based block parser. Deliberately forgiving: anything
     /// unrecognised becomes paragraph text, so partial/streaming
     /// markdown degrades to readable text instead of vanishing.
-    private static func parse(_ text: String) -> [Block] {
+    private static func parse(_ rawText: String) -> [Block] {
+        var truncated = false
+        var text = rawText
+        if text.count > maxDisplayChars {
+            text = String(text.prefix(maxDisplayChars))
+            truncated = true
+        }
         let lines = text.components(separatedBy: "\n")
         var blocks: [Block] = []
         var index = 0
@@ -280,6 +358,10 @@ struct MarkdownView: View {
         }
 
         while index < lines.count {
+            if blocks.count >= maxBlocks {
+                truncated = true
+                break
+            }
             let line = lines[index]
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.isEmpty {
@@ -326,7 +408,11 @@ struct MarkdownView: View {
             // Table: a pipe row followed by a separator row.
             if trimmed.contains("|"), index + 1 < lines.count,
                let alignments = tableSeparator(lines[index + 1]) {
-                let header = tableCells(trimmed)
+                var header = tableCells(trimmed)
+                if header.count > maxTableColumns {
+                    header = Array(header.prefix(maxTableColumns))
+                    truncated = true
+                }
                 var rows: [[String]] = []
                 index += 2
                 while index < lines.count {
@@ -334,6 +420,13 @@ struct MarkdownView: View {
                         .trimmingCharacters(in: .whitespaces)
                     guard rowLine.contains("|"), !rowLine.isEmpty else {
                         break
+                    }
+                    index += 1
+                    // Consume every row line, keep only the
+                    // capped prefix for display.
+                    guard rows.count < maxTableRows else {
+                        truncated = true
+                        continue
                     }
                     var cells = tableCells(rowLine)
                     // Pad/truncate to the header width so the
@@ -344,12 +437,15 @@ struct MarkdownView: View {
                     } else if cells.count > header.count {
                         cells = Array(cells.prefix(header.count))
                     }
-                    rows.append(cells)
-                    index += 1
+                    rows.append(cells.map {
+                        $0.count > 500
+                            ? String($0.prefix(500)) + "…" : $0
+                    })
                 }
-                blocks.append(.table(header: header,
-                                     alignments: alignments,
-                                     rows: rows))
+                blocks.append(.table(
+                    header: header,
+                    alignments: Array(alignments.prefix(header.count)),
+                    rows: rows))
                 continue
             }
 
@@ -391,6 +487,10 @@ struct MarkdownView: View {
                         break
                     }
                 }
+                if items.count > maxListItems {
+                    items = Array(items.prefix(maxListItems))
+                    truncated = true
+                }
                 blocks.append(.bullets(items))
                 continue
             }
@@ -413,6 +513,10 @@ struct MarkdownView: View {
                     } else {
                         break
                     }
+                }
+                if items.count > maxListItems {
+                    items = Array(items.prefix(maxListItems))
+                    truncated = true
                 }
                 blocks.append(.numbered(items))
                 continue
@@ -461,6 +565,9 @@ struct MarkdownView: View {
                 blocks.append(.paragraph(
                     paragraphLines.joined(separator: "\n")))
             }
+        }
+        if truncated {
+            blocks.append(.paragraph(truncatedNote))
         }
         return blocks
     }

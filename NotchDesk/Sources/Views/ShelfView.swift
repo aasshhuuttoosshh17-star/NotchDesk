@@ -83,11 +83,15 @@ struct ShelfView: View {
         // Modal-pinned so clicks in the alert can't collapse
         // the panel underneath it.
         .alert("Clear the Shelf?", isPresented: $confirmClear) {
-            Button("Clear shelf", role: .destructive) {
-                shelf.clearAll()
+            // Cancel is the safe default: Return and Esc both
+            // cancel; clearing takes a deliberate click.
+            // Failures surface in shelf.lastMessage below.
+            Button("Cancel", role: .cancel) {
                 appState.modalPinned = false
             }
-            Button("Cancel", role: .cancel) {
+            .keyboardShortcut(.defaultAction)
+            Button("Clear shelf", role: .destructive) {
+                shelf.clearAll()
                 appState.modalPinned = false
             }
         } message: {
@@ -139,7 +143,7 @@ struct ShelfView: View {
             Text("Drop files here")
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(.white)
-            Text("Screenshots, screen recordings, any file.\nDrag them back out whenever you need them.")
+            Text("Screenshots, screen recordings, any file.\nDrag them back out whenever you need them.\nCopies are stored unencrypted on this Mac.")
                 .font(.system(size: 12))
                 .multilineTextAlignment(.center)
                 .foregroundStyle(DesignTokens.secondaryText)

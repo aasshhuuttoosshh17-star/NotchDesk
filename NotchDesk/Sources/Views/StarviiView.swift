@@ -73,17 +73,27 @@ struct StarviiView: View {
                 .frame(height: 28)
             Divider().overlay(DesignTokens.cardBorder)
             banners
-            if !starvii.hasKey {
+            // History stays readable/copyable without a key;
+            // only the composer is disabled. The setup card
+            // replaces the list only when there is no history
+            // to read.
+            if !starvii.hasKey && messages.isEmpty {
                 setupCard
-            } else if messages.isEmpty && !starvii.isStreaming {
+            } else if messages.isEmpty && !starvii.isStreamingCurrent {
                 emptyState
             } else {
                 messageList
             }
-            if let status = starvii.statusText, !status.isEmpty {
+            if !starvii.hasKey && !messages.isEmpty {
+                noKeyStrip
+            }
+            // Status belongs to the streaming chat only; it
+            // must never leak into another chat's view.
+            if starvii.isStreamingCurrent,
+               let status = starvii.statusText, !status.isEmpty {
                 statusLine(status)
             }
-            if !starvii.pending.isEmpty {
+            if starvii.pendingBelongsToCurrent {
                 attachmentStrip
             }
             composer
@@ -113,12 +123,20 @@ struct StarviiView: View {
         // command before it reaches this view.
         .onPasteCommand(of: [.image]) { providers in
             let starvii = self.starvii
+            guard starvii.hasKey else {
+                starvii.noteAttachError(
+                    "Add your Gemini API key in Settings before attaching files.")
+                return
+            }
             let pasteGate = self.pasteGate
             for provider in providers {
                 Self.loadImageData(from: provider) { data in
                     if let data, pasteGate.shouldAttach(bytes: data.count) {
                         starvii.addImageData(data,
                                              suggestedName: "Pasted image.png")
+                    } else if data == nil {
+                        starvii.noteAttachError(
+                            "That pasted image couldn't be read and wasn't attached.")
                     }
                 }
             }
@@ -151,18 +169,27 @@ struct StarviiView: View {
             }
             .keyboardShortcut(.defaultAction)
             Button("I understand, send") {
-                settings.starviiPrivacyAcknowledged = true
                 appState.modalPinned = false
                 let action = pendingPrivacyAction
                 pendingPrivacyAction = nil
+                // Record acknowledgement only once a send
+                // actually starts; a send that fails local
+                // validation must warn again next time.
+                let started: Bool
                 switch action {
-                case .send: starvii.send(model: settings.starviiModel)
-                case .retry: starvii.retryLast(model: settings.starviiModel)
-                case nil: break
+                case .send:
+                    started = starvii.send(model: settings.starviiModel)
+                case .retry:
+                    started = starvii.retryLast(model: settings.starviiModel)
+                case nil:
+                    started = false
+                }
+                if started {
+                    settings.starviiPrivacyAcknowledged = true
                 }
             }
         } message: {
-            Text("Your messages and any images, files or videos you attach are sent to Google Gemini using your API key. On the free tier, Google may use them to improve its products and people may review them, so don't send sensitive or personal material with a free key. Your chats are stored on this Mac.")
+            Text("Your messages and any images, files or videos you attach — including file names and metadata — are sent to Google Gemini using your API key. Each follow-up resends the recent conversation history and its attachments. Large files are uploaded to Google and may remain there for up to ~48 hours. On the free tier, Google may use what you send to improve its products and people may review it, so don't send sensitive or personal material with a free key. Your chats are stored on this Mac.")
         }
         .alert(deleteTitle, isPresented: Binding(
             get: { deleting != nil },
@@ -180,7 +207,7 @@ struct StarviiView: View {
                 appState.modalPinned = false
             }
         } message: {
-            Text("This chat and its attachments will be deleted from this Mac. This can't be undone.")
+            Text("This chat and its attachments will be deleted from this Mac, and Google's uploaded copies will be deleted where possible — any that can't be may remain at Google for up to ~48 hours. This can't be undone.")
         }
         .alert("Clear all chats?", isPresented: $confirmClearAll) {
             Button("Cancel", role: .cancel) {
@@ -193,7 +220,7 @@ struct StarviiView: View {
                 showHistory = false
             }
         } message: {
-            Text("Every Starvii chat and its attachments will be deleted from this Mac. This can't be undone.")
+            Text("Every Starvii chat and its attachments will be deleted from this Mac, and Google's uploaded copies will be deleted where possible — any that can't be may remain at Google for up to ~48 hours. This can't be undone.")
         }
         .onChange(of: confirmClearAll) { _, presented in
             if !presented { appState.modalPinned = false }
@@ -303,13 +330,40 @@ struct StarviiView: View {
 
     // MARK: - No-key setup / empty chat
 
+    /// Compact strip above the disabled composer when
+    /// history exists but no usable key does. Locked/denied
+    /// is worded differently from genuinely missing.
+    private var noKeyStrip: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "key.fill")
+                .font(.system(size: 11))
+                .foregroundStyle(.orange)
+            Text(starvii.keyAvailability == .unavailable
+                 ? "Your saved key couldn't be read — unlock your Mac, then reopen this tab. Your chats stay readable."
+                 : "Add your Gemini API key in Settings to keep chatting. Your chats stay readable.")
+                .font(.system(size: 11.5))
+                .foregroundStyle(DesignTokens.secondaryText)
+                .lineLimit(2)
+            Spacer(minLength: 0)
+            Button("Settings") { appState.tab = .settings }
+                .buttonStyle(.plain)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(DesignTokens.spotifyGreen)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .card()
+    }
+
     private var setupCard: some View {
         VStack(spacing: 7) {
             starLogo(size: 36)
             Text("Meet Starvii")
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(.white)
-            Text("Starvii chats with Google Gemini using your own free API key. Add one in Settings to start.")
+            Text(starvii.keyAvailability == .unavailable
+                 ? "Your saved Gemini key couldn't be read — your Mac's Keychain may be locked, or access was denied. Unlock your Mac, then reopen this tab."
+                 : "Starvii chats with Google Gemini using your own free API key. Add one in Settings to start.")
                 .font(.system(size: 12))
                 .multilineTextAlignment(.center)
                 .foregroundStyle(DesignTokens.secondaryText)
@@ -414,13 +468,15 @@ struct StarviiView: View {
             }
             .onChange(of: starvii.streamingText) { _, _ in
                 // Token-by-token follow, unanimated: animating
-                // every token queues up and lags behind.
-                if isNearBottom {
+                // every token queues up and lags behind. Only
+                // in the chat the answer belongs to.
+                if isNearBottom && starvii.isStreamingCurrent {
                     proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
                 }
             }
             .onChange(of: starvii.isStreaming) { _, streaming in
-                if streaming && isNearBottom {
+                if streaming && isNearBottom
+                    && starvii.isStreamingCurrent {
                     proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
                 }
             }
@@ -433,7 +489,7 @@ struct StarviiView: View {
     /// "streaming"; only add a separate row in the first case,
     /// never two bubbles for one reply.
     private var showStreamingRow: Bool {
-        guard starvii.isStreaming else { return false }
+        guard starvii.isStreamingCurrent else { return false }
         if let last = messages.last,
            last.role == "model", last.state == "streaming" {
             return false
@@ -548,7 +604,10 @@ struct StarviiView: View {
     /// A streaming message whose text the service keeps in
     /// `streamingText` until it finishes still shows live.
     private func displayText(_ message: StarviiMessage) -> String {
-        if message.state == "streaming", message.text.isEmpty {
+        // Live text only in its own chat; another chat's
+        // streaming placeholder shows its persisted partial.
+        if message.state == "streaming", message.text.isEmpty,
+           starvii.isStreamingCurrent {
             return starvii.streamingText
         }
         return message.text
@@ -635,7 +694,12 @@ struct StarviiView: View {
 
     @ViewBuilder
     private func attachmentView(_ attachment: StarviiAttachment) -> some View {
-        if attachment.kind == "image" || attachment.kind == "video" {
+        if !starvii.attachmentExists(attachment) {
+            // Honest label instead of a forever-blank thumbnail.
+            fileChip(name: "Missing: \(attachment.fileName)",
+                     byteSize: attachment.byteSize)
+                .opacity(0.65)
+        } else if attachment.kind == "image" || attachment.kind == "video" {
             ZStack(alignment: .center) {
                 AttachmentThumbnail(attachment: attachment, starvii: starvii)
                     .frame(width: 72, height: 72)
@@ -774,7 +838,7 @@ struct StarviiView: View {
 
     private var canSend: Bool {
         starvii.hasKey && !starvii.isStreaming
-            && (!draftIsBlank || !starvii.pending.isEmpty)
+            && (!draftIsBlank || starvii.pendingBelongsToCurrent)
     }
 
     private var composer: some View {
@@ -819,7 +883,12 @@ struct StarviiView: View {
                 // fallback; attemptSend's canSend guard makes
                 // a double-fire a no-op (draft already sent).
                 .onKeyPress(keys: [.return]) { press in
-                    if press.modifiers.contains(.shift) {
+                    // Shift/Option/Control+Return are newline
+                    // (or someone else's shortcut), never send.
+                    // Plain Return and ⌘Return send.
+                    if press.modifiers.contains(.shift)
+                        || press.modifiers.contains(.option)
+                        || press.modifiers.contains(.control) {
                         return .ignored
                     }
                     attemptSend()
@@ -841,7 +910,7 @@ struct StarviiView: View {
                 }
                 .onSubmit { attemptSend() }
 
-            if starvii.isStreaming {
+            if starvii.isStreamingCurrent {
                 Button {
                     starvii.stop()
                 } label: {
@@ -871,9 +940,11 @@ struct StarviiView: View {
                 .keyboardShortcut(.return, modifiers: .command)
                 .accessibilityLabel("Send message")
                 .help(canSend ? "Send (Return)"
-                              : (starvii.hasKey
-                                 ? "Type a message or attach a file first"
-                                 : "Add a Gemini API key in Settings first"))
+                              : (!starvii.hasKey
+                                 ? "Add a Gemini API key in Settings first"
+                                 : starvii.isStreaming
+                                     ? "Starvii is answering in another chat"
+                                     : "Type a message or attach a file first"))
             }
         }
         .opacity(starvii.hasKey ? 1 : 0.55)
@@ -896,7 +967,14 @@ struct StarviiView: View {
     }
 
     private func attemptRetry() {
-        guard starvii.hasKey, !starvii.isStreaming else { return }
+        guard !starvii.isStreaming else { return }
+        guard starvii.hasKey else {
+            starvii.noteAttachError(
+                starvii.keyAvailability == .unavailable
+                    ? "Your saved Gemini key couldn't be read — unlock your Mac and try again."
+                    : "Add your Gemini API key in Settings to retry.")
+            return
+        }
         if settings.starviiPrivacyAcknowledged {
             starvii.retryLast(model: settings.starviiModel)
         } else {
@@ -973,11 +1051,17 @@ struct StarviiView: View {
         guard !fileProviders.isEmpty || !imageProviders.isEmpty else {
             return false
         }
+        guard starvii.hasKey else {
+            starvii.noteAttachError(
+                "Add your Gemini API key in Settings before attaching files.")
+            return false
+        }
         let starvii = self.starvii
         let group = DispatchGroup()
         final class Collector: @unchecked Sendable {
             var urls: [URL] = []
             var images: [Data] = []
+            var failures = 0
         }
         let collected = Collector()
         for provider in fileProviders {
@@ -996,6 +1080,8 @@ struct StarviiView: View {
                 DispatchQueue.main.async {
                     if let url, url.isFileURL {
                         collected.urls.append(url)
+                    } else {
+                        collected.failures += 1
                     }
                     group.leave()
                 }
@@ -1004,7 +1090,11 @@ struct StarviiView: View {
         for provider in imageProviders {
             group.enter()
             Self.loadImageData(from: provider) { data in
-                if let data { collected.images.append(data) }
+                if let data {
+                    collected.images.append(data)
+                } else {
+                    collected.failures += 1
+                }
                 group.leave()
             }
         }
@@ -1014,6 +1104,12 @@ struct StarviiView: View {
             }
             for data in collected.images {
                 starvii.addImageData(data, suggestedName: "Dropped image.png")
+            }
+            // A drop that partially failed must say so, not
+            // silently attach fewer files than dropped.
+            if collected.failures > 0 {
+                starvii.noteAttachError(
+                    "\(collected.failures) dropped item\(collected.failures == 1 ? "" : "s") couldn't be read and \(collected.failures == 1 ? "wasn't" : "weren't") attached.")
             }
         }
         return true
@@ -1162,7 +1258,11 @@ struct StarviiView: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 0)
-            if isCurrent {
+            if starvii.streamingConversationID == chat.id {
+                ProgressView()
+                    .controlSize(.small)
+                    .help("Starvii is answering in this chat")
+            } else if isCurrent {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 13))
                     .foregroundStyle(DesignTokens.spotifyGreen)
@@ -1228,9 +1328,17 @@ private struct AttachmentThumbnail: View {
     @State private var image: NSImage?
 
     var body: some View {
+        // Peek the cache on every render: a video poster
+        // generated after this row first appeared lands in
+        // the cache and objectWillChange re-renders us, but
+        // .task(id:) below will not re-run for the same id —
+        // without the peek the poster would never show.
+        let shown = image
+            ?? starvii.cachedThumbnailData(for: attachment)
+                .flatMap { NSImage(data: $0) }
         Group {
-            if let image {
-                Image(nsImage: image)
+            if let shown {
+                Image(nsImage: shown)
                     .resizable()
                     .aspectRatio(contentMode: .fill)
             } else {

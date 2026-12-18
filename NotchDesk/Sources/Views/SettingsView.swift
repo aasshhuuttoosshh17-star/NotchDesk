@@ -3,9 +3,9 @@ import NotchDeskCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Detailed settings, organised by feature in tab order. Used both
-/// as the panel's Settings tab (scrolls inside the fixed height)
-/// and as the SwiftUI Settings scene window.
+/// Detailed settings, organised by feature in tab order, as
+/// the panel's Settings tab (scrolls inside the fixed height).
+/// There is no standalone Settings window.
 struct SettingsPanelView: View {
     // NOTE: media/updates/shelf are deliberately NOT observed here.
     // Observing MediaService re-rendered the whole Settings list on
@@ -14,7 +14,24 @@ struct SettingsPanelView: View {
     @ObservedObject var appState: AppState
     @ObservedObject var settings: SettingsStore
     @State private var confirmDeleteAll = false
+    /// Delete-all failures, shown in their own alert: a
+    /// deletion that partly failed must never read as done.
+    @State private var deleteAllFailures: [String] = []
+    @State private var confirmClearUnpinned = false
+    @State private var clearUnpinnedCount = 0
     @State private var recording: HotkeyManager.Action?
+    /// Modal pins held by this view's alerts, one token per
+    /// presenter (see AppState.acquireModalPin). Released on
+    /// dismissal and on disappear, so no alert can leave the
+    /// panel pinned — or clear another presenter's pin.
+    @State private var deleteAllPin: UUID?
+    @State private var clearUnpinnedPin: UUID?
+    /// Delete-all partly failed and its failure alert is
+    /// about to present: the pin must survive the first
+    /// alert's dismissal (its onChange fires before the
+    /// failure list is set).
+    @State private var deleteAllFailurePending = false
+    @State private var recordingTimeout: DispatchWorkItem?
     /// The recorder's local key monitor, owned here so it can
     /// always be removed — on the recorded key, on starting a
     /// new recording, on disappear (tab switch), and on panel
@@ -31,7 +48,7 @@ struct SettingsPanelView: View {
     }
 
     var body: some View {
-        PanelScroll(height: appState.panelState == .expanded ? nil : 640) {
+        PanelScroll {
             // Lazy: ~11 sections of switches/pickers; only the
             // visible ones are built, so scrolling stays smooth
             // inside the fixed-height panel.
@@ -52,33 +69,119 @@ struct SettingsPanelView: View {
             }
             .padding(16)
         }
-        .frame(width: appState.panelState == .expanded ? nil : 560)
         .preferredColorScheme(.dark)
-        // Solid background only in the standalone Settings window;
-        // in the panel the Liquid Glass background is already there
-        // and a translucent layer over it costs compositing per
-        // scroll frame.
-        .background(appState.panelState == .expanded ? Color.clear : Color.black)
         // Modal-pinned so clicks in the alert can't collapse
         // the panel underneath it.
         .alert("Delete all NotchDesk data?", isPresented: $confirmDeleteAll) {
-            Button("Delete everything", role: .destructive) {
-                appState.deleteAllData()
-                appState.modalPinned = false
-            }
+            // Cancel is the safe default: Return and Esc both
+            // cancel; deleting everything takes a deliberate
+            // click.
             Button("Cancel", role: .cancel) {
-                appState.modalPinned = false
+                releaseDeleteAllPin()
+            }
+            .keyboardShortcut(.defaultAction)
+            Button("Delete everything", role: .destructive) {
+                let failures = appState.deleteAllData()
+                if failures.isEmpty {
+                    releaseDeleteAllPin()
+                } else {
+                    // Stay modal-pinned under the same token,
+                    // and present the failure alert after this
+                    // one has dismissed — setting it in the
+                    // same turn can be dropped by SwiftUI. The
+                    // pending flag is set synchronously so
+                    // this alert's onChange cannot release
+                    // the pin in the gap.
+                    deleteAllFailurePending = true
+                    DispatchQueue.main.asyncAfter(
+                        deadline: .now() + 0.35) {
+                        deleteAllFailurePending = false
+                        deleteAllFailures = failures
+                    }
+                }
             }
         } message: {
-            Text("Saved clipboard text, shelf files, Starvii chats and attachments, cached weather, the remembered last song and settings on this Mac will be deleted. Your Gemini API key stays in your Mac's Keychain — remove it in the Starvii section above if you want it gone too. This cannot be undone.")
+            Text("Saved clipboard text, shelf files, Starvii chats and attachments, cached weather, the remembered last song and settings on this Mac will be deleted, including quarantined and orphaned copies. Your Gemini API key stays in your Mac's Keychain — remove it in the Starvii section above if you want it gone too. This cannot be undone.")
+        }
+        .alert("Some data couldn't be deleted",
+               isPresented: Binding(
+                get: { !deleteAllFailures.isEmpty },
+                set: { if !$0 {
+                    deleteAllFailures = []
+                    releaseDeleteAllPin()
+                } })) {
+            Button("OK", role: .cancel) {
+                deleteAllFailures = []
+                releaseDeleteAllPin()
+            }
+            .keyboardShortcut(.defaultAction)
+        } message: {
+            Text(deleteAllFailures.joined(separator: "\n")
+                 + "\nEverything else was deleted. Try again, or remove the remaining files in Finder under Library/Application Support/NotchDesk.")
+        }
+        .alert("Clear unpinned saved text?",
+               isPresented: $confirmClearUnpinned) {
+            Button("Cancel", role: .cancel) {
+                releaseClearUnpinnedPin()
+            }
+            .keyboardShortcut(.defaultAction)
+            Button("Clear \(clearUnpinnedCount) text\(clearUnpinnedCount == 1 ? "" : "s")",
+                   role: .destructive) {
+                appState.clips.clearUnpinned()
+                releaseClearUnpinnedPin()
+            }
+        } message: {
+            Text("\(clearUnpinnedCount) unpinned text\(clearUnpinnedCount == 1 ? "" : "s") will be deleted. Pinned texts are kept. This can't be undone.")
         }
         .onChange(of: confirmDeleteAll) { _, presented in
-            if !presented { appState.modalPinned = false }
+            // Keep the pin while the failure alert is up or
+            // about to present.
+            if !presented, deleteAllFailures.isEmpty,
+               !deleteAllFailurePending {
+                releaseDeleteAllPin()
+            }
         }
-        .onDisappear { stopRecording() }
+        .onChange(of: confirmClearUnpinned) { _, presented in
+            if !presented { releaseClearUnpinnedPin() }
+        }
+        .onDisappear {
+            stopRecording()
+            // Never leave the panel pinned by an alert whose
+            // view went away (tab switch, collapse, display
+            // change) — including the delete-all alerts.
+            releaseDeleteAllPin()
+            releaseClearUnpinnedPin()
+            confirmDeleteAll = false
+            confirmClearUnpinned = false
+            deleteAllFailures = []
+            deleteAllFailurePending = false
+        }
+        // Recording ends if the app resigns active or the
+        // panel loses key status (clicking another app, a
+        // picker/alert taking over): a live recorder in the
+        // background would swallow the next keypress anywhere
+        // in the app and silently rebind a hotkey.
+        .onReceive(NotificationCenter.default.publisher(
+            for: NSApplication.didResignActiveNotification)) { _ in
+            stopRecording()
+        }
+        .onReceive(NotificationCenter.default.publisher(
+            for: NSWindow.didResignKeyNotification)) { _ in
+            stopRecording()
+        }
         .onChange(of: appState.panelState) { _, newState in
             if newState != .expanded { stopRecording() }
         }
+    }
+
+    private func releaseDeleteAllPin() {
+        appState.releaseModalPin(deleteAllPin)
+        deleteAllPin = nil
+    }
+
+    private func releaseClearUnpinnedPin() {
+        appState.releaseModalPin(clearUnpinnedPin)
+        clearUnpinnedPin = nil
     }
 
     // MARK: Sections
@@ -126,7 +229,7 @@ struct SettingsPanelView: View {
             toggle("calendar", "Show date", $settings.showDate)
             divider
             toggle("cloud.sun.fill", "Show weather on hover", $settings.showWeather)
-            note("Weather uses your approximate location (Open-Meteo). If location is denied, it falls back to IP-based location. Nothing is stored except the last reading.")
+            note("Weather uses your approximate location: coordinates rounded to about 1 km go to Open-Meteo for the forecast and to BigDataCloud for the city name. If location is denied, weather is simply unavailable — there is no IP-based fallback. Nothing is stored except the last reading.")
         }
     }
 
@@ -173,7 +276,7 @@ struct SettingsPanelView: View {
                         }
                         Spacer()
                         Button {
-                            moveLauncherApp(from: index, by: -1)
+                            moveLauncherApp(id: app.id, by: -1)
                         } label: {
                             Image(systemName: "chevron.up")
                         }
@@ -182,7 +285,7 @@ struct SettingsPanelView: View {
                         .disabled(index == 0)
                         .help("Move up")
                         Button {
-                            moveLauncherApp(from: index, by: 1)
+                            moveLauncherApp(id: app.id, by: 1)
                         } label: {
                             Image(systemName: "chevron.down")
                         }
@@ -191,7 +294,14 @@ struct SettingsPanelView: View {
                         .disabled(index == settings.launcherApps.count - 1)
                         .help("Move down")
                         Button {
-                            settings.launcherApps.remove(at: index)
+                            // Remove by identity, not by the
+                            // captured index: if the list
+                            // changed since this row rendered,
+                            // remove(at:) could take a
+                            // different app (or trap).
+                            settings.launcherApps.removeAll {
+                                $0.id == app.id
+                            }
                         } label: {
                             Image(systemName: "minus.circle.fill")
                         }
@@ -214,7 +324,11 @@ struct SettingsPanelView: View {
         }
     }
 
-    private func moveLauncherApp(from index: Int, by offset: Int) {
+    private func moveLauncherApp(id: String, by offset: Int) {
+        // Resolve the current index by identity at tap time,
+        // then guard both indices before swapping.
+        guard let index = settings.launcherApps
+                .firstIndex(where: { $0.id == id }) else { return }
         let target = index + offset
         guard settings.launcherApps.indices.contains(index),
               settings.launcherApps.indices.contains(target) else { return }
@@ -238,8 +352,8 @@ struct SettingsPanelView: View {
         panel.level = NSWindow.Level(
             rawValue: Int(CGWindowLevelForKey(.screenSaverWindow)) + 1)
         NSApp.activate(ignoringOtherApps: true)
-        appState.modalPinned = true
-        defer { appState.modalPinned = false }
+        let pin = appState.acquireModalPin()
+        defer { appState.releaseModalPin(pin) }
         guard panel.runModal() == .OK else { return }
         for url in panel.urls {
             guard settings.launcherApps.count < LauncherApp.maxCount else { break }
@@ -288,16 +402,27 @@ struct SettingsPanelView: View {
                 Text(appState.clips.storageDescription)
                     .foregroundStyle(DesignTokens.secondaryText)
                 Spacer()
-                Button("Clear unpinned") { appState.clips.clearUnpinned() }
+                Button("Clear unpinned") {
+                    // Re-read at tap time (clips is not observed
+                    // here, so the disabled state can be stale
+                    // after a clear in this same visit).
+                    clearUnpinnedCount = appState.clips.unpinnedCount
+                    guard clearUnpinnedCount > 0 else { return }
+                    if clearUnpinnedPin == nil {
+                        clearUnpinnedPin = appState.acquireModalPin()
+                    }
+                    confirmClearUnpinned = true
+                }
+                .disabled(appState.clips.unpinnedCount == 0)
             }
-            note("Text is saved only when you type or paste it into the Clipboard tab and press Save (\(settings.saveClipShortcut.description) opens the input). NotchDesk never watches your clipboard.")
+            note("Text is saved only when you type or paste it into the Clipboard tab and press Save (\(settings.saveClipShortcut.description) opens the input). NotchDesk never watches your clipboard. Each text can be up to 1 MB. Lowering \u{201C}Keep at most\u{201D} deletes the oldest unpinned texts straight away; pinned texts are exempt and never count toward the limit. Saved texts are stored unencrypted on this Mac.")
         }
     }
 
     private var shelf: some View {
         section("Shelf", icon: "tray.fill") {
             ShelfStorageRow(appState: appState, shelf: appState.shelf)
-            note("Files dropped on the Shelf are copied into NotchDesk, so they stay put even if the original moves. Drag them back out into any app.")
+            note("Files dropped on the Shelf are copied into NotchDesk, so they stay put even if the original moves. Drag them back out into any app. Shelf copies are stored unencrypted on this Mac.")
         }
     }
 
@@ -357,12 +482,14 @@ struct SettingsPanelView: View {
 
     private var privacy: some View {
         section("Privacy & data", icon: "lock.fill") {
-            note("No NotchDesk account, no analytics, no server of ours. Album artwork comes from Spotify's image CDN; weather from Open-Meteo; lyrics from LRCLIB — each request contains only what's needed (approximate location, or song title/artist). Starvii is the exception: the chats and attachments you send there go to Google Gemini, using your own API key — see the Starvii section for what that means on a free key. Everything else is stored only on this Mac.")
+            note("No NotchDesk account, no analytics, no server of ours. Album artwork comes from Spotify's image CDN; weather from Open-Meteo with the city name from BigDataCloud (both get your approximate location, rounded to about 1 km); lyrics from LRCLIB — each request contains only what's needed. Starvii is the exception: the chats and attachments you send there go to Google Gemini, using your own API key — see the Starvii section for what that means on a free key. Everything else is stored only on this Mac, unencrypted — saved clipboard text, shelf copies and Starvii chats included — so anyone with access to your Mac account can read them.")
             HStack(spacing: 10) {
                 Button("Reset settings") { appState.resetSettings() }
                 Spacer()
                 Button("Delete all data", role: .destructive) {
-                appState.modalPinned = true
+                if deleteAllPin == nil {
+                    deleteAllPin = appState.acquireModalPin()
+                }
                 confirmDeleteAll = true
             }
             }
@@ -392,9 +519,17 @@ struct SettingsPanelView: View {
     // MARK: Hotkey recording
 
     private func stopRecording() {
+        recordingTimeout?.cancel()
+        recordingTimeout = nil
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         keyMonitor = nil
-        recording = nil
+        if recording != nil {
+            recording = nil
+            // Global hotkeys were suspended for the capture;
+            // every exit path (recorded key, Esc, timeout,
+            // resign, disappear) lands here and re-arms them.
+            appState.hotkeyManager?.resumeAfterRecording()
+        }
     }
 
     private func recordNextKey(for action: HotkeyManager.Action) {
@@ -403,6 +538,20 @@ struct SettingsPanelView: View {
         stopRecording()
         hotkeyMessage = nil
         recording = action
+        // Suspend every global hotkey while capturing, so
+        // pressing a bound combination records it instead of
+        // firing it. Resumed by stopRecording on all paths;
+        // the rebind below therefore registers live.
+        appState.hotkeyManager?.suspendForRecording()
+        // A forgotten recorder must not sit armed forever:
+        // 15 seconds without a keypress cancels it.
+        let timeout = DispatchWorkItem {
+            hotkeyMessage = "Recording timed out — click a shortcut to try again."
+            stopRecording()
+        }
+        recordingTimeout = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15,
+                                      execute: timeout)
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             stopRecording()
             if event.keyCode == 53 { return nil } // Esc cancels
@@ -556,8 +705,16 @@ private struct ShelfStorageRow: View {
     let appState: AppState
     @ObservedObject var shelf: FileShelfService
     @State private var confirmClear = false
+    @State private var clearFailure: String?
+    @State private var clearPin: UUID?
+
+    private func releaseClearPin() {
+        appState.releaseModalPin(clearPin)
+        clearPin = nil
+    }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
         HStack(spacing: 10) {
             Image(systemName: "internaldrive.fill")
                 .font(.system(size: 13))
@@ -569,29 +726,42 @@ private struct ShelfStorageRow: View {
                 .foregroundStyle(DesignTokens.secondaryText)
             Spacer()
             Button("Clear shelf") {
-                appState.modalPinned = true
+                if clearPin == nil {
+                    clearPin = appState.acquireModalPin()
+                }
                 confirmClear = true
             }
                 .disabled(shelf.items.isEmpty)
         }
+        if let clearFailure {
+            Text(clearFailure)
+                .font(.system(size: 12))
+                .foregroundStyle(.orange)
+        }
+        }
         // Modal-pinned so clicks in the alert can't collapse
         // the panel underneath it.
         .alert("Clear the Shelf?", isPresented: $confirmClear) {
-            Button("Clear shelf", role: .destructive) {
-                shelf.clearAll()
-                appState.modalPinned = false
-            }
+            // Cancel is the safe default: Return and Esc both
+            // cancel; clearing takes a deliberate click.
             Button("Cancel", role: .cancel) {
-                appState.modalPinned = false
+                releaseClearPin()
+            }
+            .keyboardShortcut(.defaultAction)
+            Button("Clear shelf", role: .destructive) {
+                let failures = shelf.clearAll()
+                clearFailure = failures.first
+                releaseClearPin()
             }
         } message: {
             Text("NotchDesk's copies will be deleted. Your original files are not touched.")
         }
         .onChange(of: confirmClear) { _, presented in
-            if !presented { appState.modalPinned = false }
+            if !presented { releaseClearPin() }
         }
         .onDisappear {
-            if confirmClear { appState.modalPinned = false }
+            releaseClearPin()
+            confirmClear = false
         }
     }
 }
@@ -617,6 +787,10 @@ private struct StarviiSettingsRow: View {
     @State private var maskedKey: String?
     @State private var status: Status?
     @State private var confirmClearChats = false
+    @State private var confirmRemoveKey = false
+    @State private var clearChatsPin: UUID?
+    @State private var removeKeyPin: UUID?
+    @State private var savingKey = false
     /// Bumped on every save/remove so a slow validation of a
     /// key that has since been replaced or removed cannot
     /// overwrite the newer status with a stale verdict.
@@ -697,7 +871,10 @@ private struct StarviiSettingsRow: View {
                         focusKeyField()
                     }
                     Button("Remove key", role: .destructive) {
-                        removeKey()
+                        if removeKeyPin == nil {
+                            removeKeyPin = appState.acquireModalPin()
+                        }
+                        confirmRemoveKey = true
                     }
                 }
             } else {
@@ -736,8 +913,10 @@ private struct StarviiSettingsRow: View {
                                   ? "eye.slash" : "eye")
                         }
                         .help(showKey ? "Hide key" : "Show key")
-                        Button("Save") { saveKey() }
-                            .disabled(trimmedKey.isEmpty)
+                        Button(savingKey ? "Checking…" : "Save") {
+                            saveKey()
+                        }
+                        .disabled(trimmedKey.isEmpty || savingKey)
                         if replacingKey {
                             Button("Cancel") {
                                 keyInput = ""
@@ -793,11 +972,13 @@ private struct StarviiSettingsRow: View {
                     .foregroundStyle(DesignTokens.secondaryText)
                 Spacer()
                 Button("Clear all chats") {
-                    appState.modalPinned = true
+                    if clearChatsPin == nil {
+                        clearChatsPin = appState.acquireModalPin()
+                    }
                     confirmClearChats = true
                 }
             }
-            note("Chats and attachments you send in Starvii go to Google Gemini, using your API key. On a free key, Google may use what you send to improve its products and people may review it, so don't send anything sensitive on a free key. Your key is stored in your Mac's Keychain. Chats are stored unencrypted on this Mac.")
+            note("Chats and attachments you send in Starvii — including file names and metadata, resent with each follow-up — go to Google Gemini, using your API key. Large files are uploaded to Google and may remain there for up to ~48 hours. On a free key, Google may use what you send to improve its products and people may review it, so don't send anything sensitive on a free key. Your key is stored in your Mac's Keychain. Chats are stored unencrypted on this Mac.")
         }
         // Modal-pinned so clicks in the alert can't collapse
         // the panel underneath it.
@@ -805,18 +986,33 @@ private struct StarviiSettingsRow: View {
             // Cancel is the safe default: Return and Esc both
             // cancel; deleting takes a deliberate click.
             Button("Cancel", role: .cancel) {
-                appState.modalPinned = false
+                releaseClearChatsPin()
             }
             .keyboardShortcut(.defaultAction)
             Button("Delete", role: .destructive) {
                 starvii.clearAllChats()
-                appState.modalPinned = false
+                releaseClearChatsPin()
             }
         } message: {
-            Text("Every Starvii conversation and its attachments on this Mac will be deleted. Your Gemini API key stays in your Keychain. This cannot be undone.")
+            Text("Every Starvii conversation and its attachments on this Mac will be deleted, and Google's uploaded copies will be deleted where possible — any that can't be may remain at Google for up to ~48 hours. Your Gemini API key stays in your Keychain. This cannot be undone.")
+        }
+        .alert("Remove Gemini API key?", isPresented: $confirmRemoveKey) {
+            Button("Cancel", role: .cancel) {
+                releaseRemoveKeyPin()
+            }
+            .keyboardShortcut(.defaultAction)
+            Button("Remove key", role: .destructive) {
+                removeKey()
+                releaseRemoveKeyPin()
+            }
+        } message: {
+            Text("Starvii will stop working until you add a key again. Your chats stay on this Mac and remain readable.")
         }
         .onChange(of: confirmClearChats) { _, presented in
-            if !presented { appState.modalPinned = false }
+            if !presented { releaseClearChatsPin() }
+        }
+        .onChange(of: confirmRemoveKey) { _, presented in
+            if !presented { releaseRemoveKeyPin() }
         }
         .onAppear {
             // Settings may be opened before the Starvii tab
@@ -831,12 +1027,25 @@ private struct StarviiSettingsRow: View {
             refreshMaskedKey()
         }
         .onDisappear {
-            if confirmClearChats { appState.modalPinned = false }
+            releaseClearChatsPin()
+            releaseRemoveKeyPin()
+            confirmClearChats = false
+            confirmRemoveKey = false
             // A typed-but-unsaved key never lingers in the
             // field after leaving Settings.
             keyInput = ""
             showKey = false
         }
+    }
+
+    private func releaseClearChatsPin() {
+        appState.releaseModalPin(clearChatsPin)
+        clearChatsPin = nil
+    }
+
+    private func releaseRemoveKeyPin() {
+        appState.releaseModalPin(removeKeyPin)
+        removeKeyPin = nil
     }
 
     /// Cached in state rather than read in `body`: re-reading
@@ -848,44 +1057,75 @@ private struct StarviiSettingsRow: View {
         maskedKey = starvii.hasKey ? KeychainStore.maskedDescription() : nil
     }
 
+    /// Validate BEFORE overwriting: a mistyped or revoked
+    /// key must never replace a working one. Only a key
+    /// Google accepts (or a model-not-found, which means the
+    /// key authenticated but the chosen model isn't on it)
+    /// is written to the Keychain. On any failure the old
+    /// key — if any — is untouched and the field keeps the
+    /// typed key for correction/retry.
     private func saveKey() {
         let key = trimmedKey
-        guard !key.isEmpty else { return }
-        do {
-            try KeychainStore.save(key: key)
-        } catch {
-            // The field keeps the key so the user can retry;
-            // nothing was stored.
+        guard !key.isEmpty, !savingKey else { return }
+        guard KeychainStore.looksLikeKey(key) else {
             status = .error(
-                "Couldn't save the key to your Keychain: \(error.localizedDescription)")
+                KeychainStore.StoreError.implausibleKey.userMessage)
             return
         }
-        // Saved: the field is cleared immediately and the key
-        // now lives only in the Keychain (and, briefly, in
-        // this validation call). The key stays saved even if
-        // validation fails — the error says why, and Replace
-        // or Remove are right there.
-        keyInput = ""
-        showKey = false
-        replacingKey = false
-        starvii.refreshKeyState()
-        refreshMaskedKey()
+        savingKey = true
         validationGeneration += 1
         let generation = validationGeneration
         let model = settings.starviiModel
+        let hadKey = starvii.hasKey
         status = .checking
         Task { @MainActor in
+            var modelWarning: String?
             do {
                 try await GeminiClient().validateKey(key, model: model)
-                guard generation == validationGeneration else { return }
-                status = .works
+            } catch let error as GeminiError
+                where error == .modelNotFound {
+                modelWarning = error.userMessage
             } catch let error as GeminiError {
                 guard generation == validationGeneration else { return }
-                status = .error(error.userMessage)
+                savingKey = false
+                status = .error(error.userMessage
+                    + (hadKey
+                       ? " Your previous key was kept."
+                       : " Nothing was saved."))
+                return
             } catch {
                 guard generation == validationGeneration else { return }
-                status = .error(error.localizedDescription)
+                savingKey = false
+                status = .error(
+                    "The key couldn't be checked. "
+                    + (hadKey
+                       ? "Your previous key was kept."
+                       : "Nothing was saved."))
+                return
             }
+            guard generation == validationGeneration else { return }
+            savingKey = false
+            do {
+                try KeychainStore.save(key: key)
+            } catch let error as KeychainStore.StoreError {
+                status = .error(error.userMessage)
+                return
+            } catch {
+                status = .error(
+                    "Couldn't save the key to your Keychain. Unlock your Mac and try again.")
+                return
+            }
+            // Saved: clear the field, drop uploaded-file URIs
+            // from the old key's account, and re-warn about
+            // privacy on the next send — a new key may be a
+            // different Google account/tier.
+            keyInput = ""
+            showKey = false
+            replacingKey = false
+            settings.starviiPrivacyAcknowledged = false
+            starvii.keyDidChange()
+            refreshMaskedKey()
+            status = modelWarning.map { .error($0) } ?? .works
         }
     }
 
@@ -894,10 +1134,24 @@ private struct StarviiSettingsRow: View {
         // verdict can't resurrect a "Key works" status for a
         // key that no longer exists.
         validationGeneration += 1
-        KeychainStore.delete()
+        savingKey = false
+        do {
+            try KeychainStore.delete()
+        } catch let error as KeychainStore.StoreError {
+            status = .error(
+                "The key couldn't be removed from your Keychain. "
+                + error.userMessage)
+            starvii.refreshKeyState()
+            refreshMaskedKey()
+            return
+        } catch {
+            status = .error(
+                "The key couldn't be removed from your Keychain. Unlock your Mac and try again.")
+            return
+        }
         keyInput = ""
         replacingKey = false
-        starvii.refreshKeyState()
+        starvii.keyDidChange()
         refreshMaskedKey()
         status = .info("Key removed.")
     }

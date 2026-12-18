@@ -28,18 +28,58 @@ import Security
 enum KeychainStore {
     /// Why saving failed. The OSStatus is kept for diagnosis
     /// but carries no part of the key itself.
-    enum StoreError: Error, Equatable, Sendable {
+    enum StoreError: Error, Equatable, Sendable, LocalizedError {
         case emptyKey
+        case implausibleKey
         case osStatus(OSStatus)
 
         var userMessage: String {
             switch self {
             case .emptyKey:
                 return "Paste your Gemini API key first."
+            case .implausibleKey:
+                return "That doesn't look like a Gemini API key "
+                    + "(keys are long, with no spaces). Copy the "
+                    + "whole key from Google AI Studio and try again."
             case .osStatus:
                 return "The key could not be saved to the macOS "
                     + "Keychain. Unlock your Mac and try again."
             }
+        }
+
+        var errorDescription: String? { userMessage }
+    }
+
+    /// Whether a key exists, distinguishing "none saved" from
+    /// "saved but not readable right now" (locked keychain /
+    /// access denied) — the UI wording differs: one says add a
+    /// key, the other says unlock/allow.
+    enum KeyAvailability: Equatable, Sendable {
+        case present
+        case missing
+        case unavailable
+    }
+
+    /// Result of reading the secret, same distinction.
+    enum LoadResult: Equatable, Sendable {
+        case key(String)
+        case missing
+        case unavailable
+    }
+
+    /// Cheap shape sanity, deliberately permissive about the
+    /// exact format (Google has changed key prefixes before):
+    /// a real key is long and uses only letters, digits and
+    /// `-_.`. Anything else is a paste mistake (a URL, an
+    /// email, half a key), caught before it overwrites a
+    /// working key or burns a validation round-trip.
+    static func looksLikeKey(_ key: String) -> Bool {
+        let trimmed = key.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        guard trimmed.count >= 20 else { return false }
+        return trimmed.allSatisfy {
+            $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_"
+                || $0 == "."
         }
     }
 
@@ -104,6 +144,9 @@ enum KeychainStore {
         let trimmed = key.trimmingCharacters(
             in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw StoreError.emptyKey }
+        guard looksLikeKey(trimmed) else {
+            throw StoreError.implausibleKey
+        }
         let data = Data(trimmed.utf8)
         let attributes: [String: Any] = [
             kSecValueData as String: data,
@@ -119,14 +162,28 @@ enum KeychainStore {
         // without asking. The caller still holds the pasted
         // key if the add fails, so nothing is lost by deleting
         // first — Settings keeps the field filled for a retry.
-        SecItemDelete(baseQuery as CFDictionary)
+        // Check the delete's status: if it failed for a real
+        // reason (locked keychain, denied), adding would either
+        // duplicate-fail or leave the old item shadowing the
+        // new one. Updating in place is the fallback; only a
+        // confirmed success may touch the cache/hint below.
+        let deleteStatus = SecItemDelete(baseQuery as CFDictionary)
+        if deleteStatus != errSecSuccess,
+           deleteStatus != errSecItemNotFound {
+            let updateStatus = SecItemUpdate(
+                baseQuery as CFDictionary,
+                attributes as CFDictionary)
+            guard updateStatus == errSecSuccess else {
+                throw StoreError.osStatus(updateStatus)
+            }
+            setCache(trimmed)
+            storeHint(for: trimmed)
+            return
+        }
         var addQuery = baseQuery
         for (name, value) in attributes { addQuery[name] = value }
         let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
         if addStatus == errSecDuplicateItem {
-            // The delete above did not take (for example the
-            // keychain was locked): fall back to updating the
-            // existing item in place rather than failing.
             let updateStatus = SecItemUpdate(
                 baseQuery as CFDictionary,
                 attributes as CFDictionary)
@@ -151,32 +208,51 @@ enum KeychainStore {
     /// now", and the key itself is never logged to explain
     /// why. A successful read is cached for this launch.
     static func load() -> String? {
-        if let cached = cached() { return cached }
+        if case .key(let key) = loadResult() { return key }
+        return nil
+    }
+
+    /// The key already read this launch, if any — never
+    /// prompts. Used for best-effort cleanup (deleting
+    /// Google-side uploads) that must not pop a password
+    /// dialog just because the user deleted a chat.
+    static func cachedKeyIfAvailable() -> String? { cached() }
+
+    static func loadResult() -> LoadResult {
+        if let cached = cached() { return .key(cached) }
         var query = baseQuery
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
         let status = SecItemCopyMatching(
             query as CFDictionary, &item)
+        if status == errSecItemNotFound { return .missing }
         guard status == errSecSuccess,
               let data = item as? Data,
               let key = String(data: data, encoding: .utf8)
-        else { return nil }
+        else { return .unavailable }
         let trimmed = key.trimmingCharacters(
             in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
+        guard !trimmed.isEmpty else { return .missing }
         setCache(trimmed)
         // Keys saved before the hint existed get one now, so
         // Settings can show the masked form prompt-free from
         // the next launch on.
         storeHint(for: trimmed)
-        return trimmed
+        return .key(trimmed)
     }
 
     /// Remove the key. Deleting when nothing is stored is a
     /// success, not an error — the end state is the same.
-    static func delete() {
-        SecItemDelete(baseQuery as CFDictionary)
+    /// Any other failure throws and leaves cache/hint alone,
+    /// so the UI never claims "removed" while the key is
+    /// still in the Keychain.
+    static func delete() throws {
+        let status = SecItemDelete(baseQuery as CFDictionary)
+        guard status == errSecSuccess
+                || status == errSecItemNotFound else {
+            throw StoreError.osStatus(status)
+        }
         setCache(nil)
         UserDefaults.standard.removeObject(
             forKey: hintDefaultsKey)
@@ -190,7 +266,15 @@ enum KeychainStore {
     /// locked keychain this returns "not right now" instead
     /// of prompting; the next tab open re-checks.
     static func hasKey() -> Bool {
-        if cached() != nil { return true }
+        availability() == .present
+    }
+
+    /// Attribute-only availability (never prompts): success =
+    /// present, item-not-found = genuinely no key, anything
+    /// else (locked, denied) = a key may exist but cannot be
+    /// confirmed right now.
+    static func availability() -> KeyAvailability {
+        if cached() != nil { return .present }
         var query = baseQuery
         query[kSecReturnAttributes as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -199,7 +283,11 @@ enum KeychainStore {
         var item: CFTypeRef?
         let status = SecItemCopyMatching(
             query as CFDictionary, &item)
-        return status == errSecSuccess
+        switch status {
+        case errSecSuccess: return .present
+        case errSecItemNotFound: return .missing
+        default: return .unavailable
+        }
     }
 
     /// A display-safe hint of which key is saved, e.g.

@@ -44,6 +44,8 @@
 		C3BCAB18E4CA17FABD28FAD5 = {isa = PBXBuildFile; fileRef = 79BCE10F8BF010FFE741BA4E; };
 		8122BBC874D3AC287E3D2C40 = {isa = PBXBuildFile; fileRef = 9F32B1D77FEAA16A24EC994C; };
 		E88C7749C753A06A51A9B021 = {isa = PBXBuildFile; productRef = A14A0B17668281029EAF1744; };
+		A0F1B950651C66ECD32BF5B0 = {isa = PBXBuildFile; fileRef = 9F32B1D77FEAA16A24EC994C; };
+		DFBFBD312E722D65E2209248 = {isa = PBXBuildFile; fileRef = 9F32B1D77FEAA16A24EC994C; };
 		2E8216D6CBA3E6A28E53B19A = {isa = PBXBuildFile; fileRef = 9F32B1D77FEAA16A24EC994C; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
@@ -51,6 +53,7 @@
 		F860A2F8D2E8F9497C3AB170 = {isa = PBXContainerItemProxy; containerPortal = 46F86FAA6BBF9AC94A7E4595; proxyType = 1; remoteGlobalIDString = 278010DE379BBCB69969C37E; remoteInfo = NotchDeskCore; };
 		DE8FF489CAEE146104E2D002 = {isa = PBXContainerItemProxy; containerPortal = 46F86FAA6BBF9AC94A7E4595; proxyType = 1; remoteGlobalIDString = 278010DE379BBCB69969C37E; remoteInfo = NotchDeskCore; };
 		2BF5F043C55880C9D45046FB = {isa = PBXContainerItemProxy; containerPortal = 46F86FAA6BBF9AC94A7E4595; proxyType = 1; remoteGlobalIDString = F0D970E7DAE654FD5ED6746C; remoteInfo = NotchDesk; };
+		0324ABA01DAA0C0F6F392543 = {isa = PBXContainerItemProxy; containerPortal = 46F86FAA6BBF9AC94A7E4595; proxyType = 1; remoteGlobalIDString = 278010DE379BBCB69969C37E; remoteInfo = NotchDeskCore; };
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -95,6 +98,7 @@
 		79BCE10F8BF010FFE741BA4E = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = Assets.xcassets; path = Assets.xcassets; sourceTree = "<group>"; };
 		2F4499843679290EDFF2982B = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = Info.plist; path = Info.plist; sourceTree = "<group>"; };
 		0C5C165F4758E3C9196CBE77 = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = NotchDesk.entitlements; path = NotchDesk.entitlements; sourceTree = "<group>"; };
+		23D9C606FDFDE0EC1FD2D303 = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = NotchDesk-Debug.entitlements; path = NotchDesk-Debug.entitlements; sourceTree = "<group>"; };
 		8960D3DBE7414D4B06825B49 = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = NotchDesk.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		9F32B1D77FEAA16A24EC994C = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = NotchDeskCore.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		88330E54D55D0FBFA473A28E = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = NotchDeskCoreTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -104,8 +108,8 @@
 /* Begin PBXFrameworksBuildPhase section */
 		09F5202495F37DAB4BA306DB = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (8122BBC874D3AC287E3D2C40, E88C7749C753A06A51A9B021); runOnlyForDeploymentPostprocessing = 0; };
 		75AF4A85E2E47A03671B649E = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
-		A32D798B06D5F125C6F00C8D = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
-		6CF19B56A10C9B194DA07E5C = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		A32D798B06D5F125C6F00C8D = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (A0F1B950651C66ECD32BF5B0); runOnlyForDeploymentPostprocessing = 0; };
+		6CF19B56A10C9B194DA07E5C = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (DFBFBD312E722D65E2209248); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -119,7 +123,7 @@
 		2CB8CF403654CB456CE559F7 = {isa = PBXGroup; children = (313BD1CF40A21043064B7296); name = NotchDeskCoreTests; path = NotchDeskCoreTests; sourceTree = "<group>"; };
 		1DC70B4ED11EE206529DCDC9 = {isa = PBXGroup; children = (2CB8CF403654CB456CE559F7); name = Tests; path = Tests; sourceTree = "<group>"; };
 		71BCB63B3DB0CA70434ADD34 = {isa = PBXGroup; children = (075C5ED4B6A423CC9F748607); name = Tests; path = Tests; sourceTree = "<group>"; };
-		6A7F12C1D09B111847557B12 = {isa = PBXGroup; children = (8A07C61508D104AC775A87E5, 79BCE10F8BF010FFE741BA4E, 2F4499843679290EDFF2982B, 0C5C165F4758E3C9196CBE77); name = Resources; path = Resources; sourceTree = "<group>"; };
+		6A7F12C1D09B111847557B12 = {isa = PBXGroup; children = (8A07C61508D104AC775A87E5, 79BCE10F8BF010FFE741BA4E, 2F4499843679290EDFF2982B, 0C5C165F4758E3C9196CBE77, 23D9C606FDFDE0EC1FD2D303); name = Resources; path = Resources; sourceTree = "<group>"; };
 		481254E86B57C56F6663F63C = {isa = PBXGroup; children = (9ED95F11149972EA1BEC5D51, 6A7F12C1D09B111847557B12); name = NotchDesk; path = NotchDesk; sourceTree = "<group>"; };
 		690D09C92E26C4F5A313B3C7 = {isa = PBXGroup; children = (9B20FA5401B774C986BF2386, 1DC70B4ED11EE206529DCDC9); name = NotchDeskCore; path = NotchDeskCore; sourceTree = "<group>"; };
 		2F3A6B1E78F896718625FF06 = {isa = PBXGroup; children = (8960D3DBE7414D4B06825B49, 9F32B1D77FEAA16A24EC994C, 88330E54D55D0FBFA473A28E, 3C31E607F6058D047FAF3193); name = Products; sourceTree = "<group>"; };
@@ -130,7 +134,7 @@
 		F0D970E7DAE654FD5ED6746C = {isa = PBXNativeTarget; buildConfigurationList = 1D97B77EAD2380603A3F2A82; buildPhases = (8C3C9C97F2E8B25F52E268CE, 09F5202495F37DAB4BA306DB, E8543F1CDED26524254ECEB6, BF270709E02CE099D9D6FC4D); buildRules = (); dependencies = (64E8CA1FC99A22540DE88A8A); packageProductDependencies = (A14A0B17668281029EAF1744); name = NotchDesk; productName = NotchDesk; productReference = 8960D3DBE7414D4B06825B49; productType = "com.apple.product-type.application"; };
 		278010DE379BBCB69969C37E = {isa = PBXNativeTarget; buildConfigurationList = 2C9FFB793F59A91A7402359D; buildPhases = (7F9193F6FDBA7B9242669515, 75AF4A85E2E47A03671B649E); buildRules = (); dependencies = (); name = NotchDeskCore; productName = NotchDeskCore; productReference = 9F32B1D77FEAA16A24EC994C; productType = "com.apple.product-type.framework"; };
 		A699FFFD8369650CB1D29323 = {isa = PBXNativeTarget; buildConfigurationList = B1F089EDEAF86AA033981B03; buildPhases = (37CE8EEAB7639B0A6708C4D4, A32D798B06D5F125C6F00C8D); buildRules = (); dependencies = (C9937434C8000A778959A87B); name = NotchDeskCoreTests; productName = NotchDeskCoreTests; productReference = 88330E54D55D0FBFA473A28E; productType = "com.apple.product-type.bundle.unit-test"; };
-		6344F81FB2615638661EE8BD = {isa = PBXNativeTarget; buildConfigurationList = A324693CD73F1A5154885194; buildPhases = (E8125B5C2F78A9F370BFF0F9, 6CF19B56A10C9B194DA07E5C); buildRules = (); dependencies = (20FE70072C895B676E7FB493); name = NotchDeskTests; productName = NotchDeskTests; productReference = 3C31E607F6058D047FAF3193; productType = "com.apple.product-type.bundle.unit-test"; };
+		6344F81FB2615638661EE8BD = {isa = PBXNativeTarget; buildConfigurationList = A324693CD73F1A5154885194; buildPhases = (E8125B5C2F78A9F370BFF0F9, 6CF19B56A10C9B194DA07E5C); buildRules = (); dependencies = (20FE70072C895B676E7FB493, 8163905AD8BC6F4CB55AABD7); name = NotchDeskTests; productName = NotchDeskTests; productReference = 3C31E607F6058D047FAF3193; productType = "com.apple.product-type.bundle.unit-test"; };
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -152,26 +156,27 @@
 		64E8CA1FC99A22540DE88A8A = {isa = PBXTargetDependency; target = 278010DE379BBCB69969C37E; targetProxy = F860A2F8D2E8F9497C3AB170; };
 		C9937434C8000A778959A87B = {isa = PBXTargetDependency; target = 278010DE379BBCB69969C37E; targetProxy = DE8FF489CAEE146104E2D002; };
 		20FE70072C895B676E7FB493 = {isa = PBXTargetDependency; target = F0D970E7DAE654FD5ED6746C; targetProxy = 2BF5F043C55880C9D45046FB; };
+		8163905AD8BC6F4CB55AABD7 = {isa = PBXTargetDependency; target = 278010DE379BBCB69969C37E; targetProxy = 0324ABA01DAA0C0F6F392543; };
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		5CC90A4C86A033DE031DBE95 = {isa = XCBuildConfiguration; buildSettings = {ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES; CLANG_ENABLE_MODULES = YES; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 1; DEVELOPMENT_TEAM = ""; ENABLE_HARDENED_RUNTIME = YES; INFOPLIST_FILE = NotchDesk/Resources/Info.plist; LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks"; MACOSX_DEPLOYMENT_TARGET = 26.0; MARKETING_VERSION = 1.0; PRODUCT_BUNDLE_IDENTIFIER = com.notchdesk.mac; PRODUCT_NAME = "$(TARGET_NAME)"; SDKROOT = macosx; SWIFT_VERSION = 6.0; SWIFT_EMBED_LIBRARIES_WITH_INSTALL = YES; ENABLE_TESTABILITY = YES; CODE_SIGN_ENTITLEMENTS = NotchDesk/Resources/NotchDesk-Debug.entitlements;}; name = Debug; };
 		9240D269DEAC4B71B5446B9D = {isa = XCBuildConfiguration; buildSettings = {ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES; CLANG_ENABLE_MODULES = YES; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 1; DEVELOPMENT_TEAM = ""; ENABLE_HARDENED_RUNTIME = YES; INFOPLIST_FILE = NotchDesk/Resources/Info.plist; LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks"; MACOSX_DEPLOYMENT_TARGET = 26.0; MARKETING_VERSION = 1.0; PRODUCT_BUNDLE_IDENTIFIER = com.notchdesk.mac; PRODUCT_NAME = "$(TARGET_NAME)"; SDKROOT = macosx; SWIFT_VERSION = 6.0; SWIFT_EMBED_LIBRARIES_WITH_INSTALL = YES; CODE_SIGN_ENTITLEMENTS = NotchDesk/Resources/NotchDesk.entitlements;}; name = Release; };
-		CC8CBB7AA6D57A9979D65104 = {isa = XCBuildConfiguration; buildSettings = {CLANG_ENABLE_MODULES = YES; CURRENT_PROJECT_VERSION = 1; DEFINES_MODULE = YES; DYLIB_COMPATIBILITY_VERSION = 1; DYLIB_CURRENT_VERSION = 1; DYLIB_INSTALL_NAME_BASE = "@rpath"; GENERATE_INFOPLIST_FILE = YES; INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks"; MACOSX_DEPLOYMENT_TARGET = 26.0; MARKETING_VERSION = 1.0; PRODUCT_BUNDLE_IDENTIFIER = com.notchdesk.mac.NotchDeskCore; PRODUCT_NAME = "$(TARGET_NAME)"; SDKROOT = macosx; SKIP_INSTALL = YES; SWIFT_VERSION = 6.0;}; name = Debug; };
+		B47F3D9CB40C4A374986EA67 = {isa = XCBuildConfiguration; buildSettings = {CLANG_ENABLE_MODULES = YES; CURRENT_PROJECT_VERSION = 1; DEFINES_MODULE = YES; DYLIB_COMPATIBILITY_VERSION = 1; DYLIB_CURRENT_VERSION = 1; DYLIB_INSTALL_NAME_BASE = "@rpath"; GENERATE_INFOPLIST_FILE = YES; INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks"; MACOSX_DEPLOYMENT_TARGET = 26.0; MARKETING_VERSION = 1.0; PRODUCT_BUNDLE_IDENTIFIER = com.notchdesk.mac.NotchDeskCore; PRODUCT_NAME = "$(TARGET_NAME)"; SDKROOT = macosx; SKIP_INSTALL = YES; SWIFT_VERSION = 6.0; ENABLE_TESTABILITY = YES;}; name = Debug; };
 		91AEE5FD9EA79B87ECAD4DA1 = {isa = XCBuildConfiguration; buildSettings = {CLANG_ENABLE_MODULES = YES; CURRENT_PROJECT_VERSION = 1; DEFINES_MODULE = YES; DYLIB_COMPATIBILITY_VERSION = 1; DYLIB_CURRENT_VERSION = 1; DYLIB_INSTALL_NAME_BASE = "@rpath"; GENERATE_INFOPLIST_FILE = YES; INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks"; MACOSX_DEPLOYMENT_TARGET = 26.0; MARKETING_VERSION = 1.0; PRODUCT_BUNDLE_IDENTIFIER = com.notchdesk.mac.NotchDeskCore; PRODUCT_NAME = "$(TARGET_NAME)"; SDKROOT = macosx; SKIP_INSTALL = YES; SWIFT_VERSION = 6.0;}; name = Release; };
-		E58CF209D11FF5633EDD9951 = {isa = XCBuildConfiguration; buildSettings = {CLANG_ENABLE_MODULES = YES; CODE_SIGN_STYLE = Automatic; GENERATE_INFOPLIST_FILE = YES; MACOSX_DEPLOYMENT_TARGET = 26.0; PRODUCT_BUNDLE_IDENTIFIER = "com.notchdesk.mac.$(TARGET_NAME)"; PRODUCT_NAME = "$(TARGET_NAME)"; SDKROOT = macosx; SWIFT_VERSION = 6.0; TEST_HOST = "";}; name = Debug; };
-		BABE9AE3335FA8FF409EF924 = {isa = XCBuildConfiguration; buildSettings = {CLANG_ENABLE_MODULES = YES; CODE_SIGN_STYLE = Automatic; GENERATE_INFOPLIST_FILE = YES; MACOSX_DEPLOYMENT_TARGET = 26.0; PRODUCT_BUNDLE_IDENTIFIER = "com.notchdesk.mac.$(TARGET_NAME)"; PRODUCT_NAME = "$(TARGET_NAME)"; SDKROOT = macosx; SWIFT_VERSION = 6.0; TEST_HOST = "";}; name = Release; };
-		2BE78A938CEFFB1314F5D58C = {isa = XCBuildConfiguration; buildSettings = {CLANG_ENABLE_MODULES = YES; CODE_SIGN_STYLE = Automatic; GENERATE_INFOPLIST_FILE = YES; MACOSX_DEPLOYMENT_TARGET = 26.0; PRODUCT_BUNDLE_IDENTIFIER = "com.notchdesk.mac.$(TARGET_NAME)"; PRODUCT_NAME = "$(TARGET_NAME)"; SDKROOT = macosx; SWIFT_VERSION = 6.0; TEST_HOST = "$(BUILT_PRODUCTS_DIR)/NotchDesk.app/Contents/MacOS/NotchDesk"; BUNDLE_LOADER = "$(TEST_HOST)";}; name = Debug; };
-		71831C981BD3065B91317547 = {isa = XCBuildConfiguration; buildSettings = {CLANG_ENABLE_MODULES = YES; CODE_SIGN_STYLE = Automatic; GENERATE_INFOPLIST_FILE = YES; MACOSX_DEPLOYMENT_TARGET = 26.0; PRODUCT_BUNDLE_IDENTIFIER = "com.notchdesk.mac.$(TARGET_NAME)"; PRODUCT_NAME = "$(TARGET_NAME)"; SDKROOT = macosx; SWIFT_VERSION = 6.0; TEST_HOST = "$(BUILT_PRODUCTS_DIR)/NotchDesk.app/Contents/MacOS/NotchDesk"; BUNDLE_LOADER = "$(TEST_HOST)";}; name = Release; };
+		C45ED18429EE38E95D4CEA90 = {isa = XCBuildConfiguration; buildSettings = {CLANG_ENABLE_MODULES = YES; CODE_SIGN_STYLE = Automatic; GENERATE_INFOPLIST_FILE = YES; LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks @loader_path/../Frameworks"; MACOSX_DEPLOYMENT_TARGET = 26.0; PRODUCT_BUNDLE_IDENTIFIER = "com.notchdesk.mac.$(TARGET_NAME)"; PRODUCT_NAME = "$(TARGET_NAME)"; SDKROOT = macosx; SWIFT_VERSION = 6.0; TEST_HOST = "";}; name = Debug; };
+		C292459737DE22CC5C65491F = {isa = XCBuildConfiguration; buildSettings = {CLANG_ENABLE_MODULES = YES; CODE_SIGN_STYLE = Automatic; GENERATE_INFOPLIST_FILE = YES; LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks @loader_path/../Frameworks"; MACOSX_DEPLOYMENT_TARGET = 26.0; PRODUCT_BUNDLE_IDENTIFIER = "com.notchdesk.mac.$(TARGET_NAME)"; PRODUCT_NAME = "$(TARGET_NAME)"; SDKROOT = macosx; SWIFT_VERSION = 6.0; TEST_HOST = "";}; name = Release; };
+		778B1655FFA38BA4F64F9947 = {isa = XCBuildConfiguration; buildSettings = {CLANG_ENABLE_MODULES = YES; CODE_SIGN_STYLE = Automatic; GENERATE_INFOPLIST_FILE = YES; LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks @loader_path/../Frameworks"; MACOSX_DEPLOYMENT_TARGET = 26.0; PRODUCT_BUNDLE_IDENTIFIER = "com.notchdesk.mac.$(TARGET_NAME)"; PRODUCT_NAME = "$(TARGET_NAME)"; SDKROOT = macosx; SWIFT_VERSION = 6.0; TEST_HOST = "$(BUILT_PRODUCTS_DIR)/NotchDesk.app/Contents/MacOS/NotchDesk"; BUNDLE_LOADER = "$(TEST_HOST)";}; name = Debug; };
+		3E9A16046D67EDFEA06B950D = {isa = XCBuildConfiguration; buildSettings = {CLANG_ENABLE_MODULES = YES; CODE_SIGN_STYLE = Automatic; GENERATE_INFOPLIST_FILE = YES; LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks @loader_path/../Frameworks"; MACOSX_DEPLOYMENT_TARGET = 26.0; PRODUCT_BUNDLE_IDENTIFIER = "com.notchdesk.mac.$(TARGET_NAME)"; PRODUCT_NAME = "$(TARGET_NAME)"; SDKROOT = macosx; SWIFT_VERSION = 6.0; TEST_HOST = "$(BUILT_PRODUCTS_DIR)/NotchDesk.app/Contents/MacOS/NotchDesk"; BUNDLE_LOADER = "$(TEST_HOST)";}; name = Release; };
 		1AFFF3D685E902EF1FCC1758 = {isa = XCBuildConfiguration; buildSettings = {ALWAYS_SEARCH_USER_PATHS = NO;}; name = Debug; };
 		E2A2D3754626F87994D69EA1 = {isa = XCBuildConfiguration; buildSettings = {ALWAYS_SEARCH_USER_PATHS = NO;}; name = Release; };
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
 		1D97B77EAD2380603A3F2A82 = {isa = XCConfigurationList; buildConfigurations = (5CC90A4C86A033DE031DBE95, 9240D269DEAC4B71B5446B9D); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
-		2C9FFB793F59A91A7402359D = {isa = XCConfigurationList; buildConfigurations = (CC8CBB7AA6D57A9979D65104, 91AEE5FD9EA79B87ECAD4DA1); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
-		B1F089EDEAF86AA033981B03 = {isa = XCConfigurationList; buildConfigurations = (E58CF209D11FF5633EDD9951, BABE9AE3335FA8FF409EF924); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
-		A324693CD73F1A5154885194 = {isa = XCConfigurationList; buildConfigurations = (2BE78A938CEFFB1314F5D58C, 71831C981BD3065B91317547); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		2C9FFB793F59A91A7402359D = {isa = XCConfigurationList; buildConfigurations = (B47F3D9CB40C4A374986EA67, 91AEE5FD9EA79B87ECAD4DA1); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		B1F089EDEAF86AA033981B03 = {isa = XCConfigurationList; buildConfigurations = (C45ED18429EE38E95D4CEA90, C292459737DE22CC5C65491F); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		A324693CD73F1A5154885194 = {isa = XCConfigurationList; buildConfigurations = (778B1655FFA38BA4F64F9947, 3E9A16046D67EDFEA06B950D); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
 		1F4E3D13C2320EDA50221924 = {isa = XCConfigurationList; buildConfigurations = (1AFFF3D685E902EF1FCC1758, E2A2D3754626F87994D69EA1); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
 /* End XCConfigurationList section */
 

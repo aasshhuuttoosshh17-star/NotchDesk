@@ -90,6 +90,13 @@ struct StatsView: View {
                 detail("Swap used", StatsFormat.gb(m.swapUsedGB))
                 detail("Swap allocated", StatsFormat.gb(m.swapTotalGB))
             }
+            // App/Wired/Compressed make up Used; Cached, Free,
+            // Active and Inactive overlap those figures (the
+            // kernel counts the same pages in several buckets),
+            // so the rows must not be added together.
+            Text("App + Wired + Compressed = Used. Cached, Free, Active and Inactive overlap — don't add them to Used.")
+                .font(.system(size: 10))
+                .foregroundStyle(DesignTokens.tertiaryText)
         }
         .padding(14)
         .card()
@@ -126,6 +133,7 @@ struct StatsView: View {
                     detail("Adapter", "\(watts) W")
                 }
             }
+            slowLabel(m)
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -150,6 +158,7 @@ struct StatsView: View {
                 detail("Available", StatsFormat.gb(m.diskFreeGB))
                 detail("Purgeable", StatsFormat.gb(m.diskPurgeableGB))
             }
+            slowLabel(m)
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -171,6 +180,18 @@ struct StatsView: View {
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .card()
+    }
+
+    /// Battery/disk/interface refresh about every 15 seconds
+    /// (wall-clock), slower than CPU/RAM/network: label the
+    /// read time so the card never implies second-fresh data.
+    @ViewBuilder
+    private func slowLabel(_ m: SystemMetricsService.Metrics) -> some View {
+        if let updated = m.slowUpdatedAt {
+            Text("Updated \(updated.formatted(date: .omitted, time: .standard)) · refreshes about every 15s")
+                .font(.system(size: 10))
+                .foregroundStyle(DesignTokens.tertiaryText)
+        }
     }
 
     // MARK: Pieces

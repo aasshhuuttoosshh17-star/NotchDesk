@@ -50,6 +50,11 @@ final class WeatherService: NSObject, ObservableObject,
     /// retry immediately instead of waiting out the cooldown.
     /// (The initial authorization callback must not fetch.)
     private var deniedOnce = false
+    /// The watchdog fired while the user was still answering
+    /// the location prompt: a grant arriving afterwards must
+    /// fetch immediately, not sit unavailable until the next
+    /// hover happens to retry.
+    private var grantAfterWatchdogPending = false
 
     private static let cacheKey = "nd.weather.cache.v1"
     private static let freshInterval: TimeInterval = 30 * 60
@@ -80,12 +85,15 @@ final class WeatherService: NSObject, ObservableObject,
         lastFetchAt = nil
         lastAttemptAt = nil
         deniedOnce = false
+        grantAfterWatchdogPending = false
         state = .idle
         UserDefaults.standard.removeObject(forKey: Self.cacheKey)
     }
 
-    /// Call when the hover peek (or expanded panel) becomes
-    /// visible. No-ops while data is fresh, and failed attempts
+    /// Call when the hover peek becomes visible — the only
+    /// place weather is shown, and the only context in which
+    /// a location prompt makes sense. No-ops while data is
+    /// fresh, and failed attempts
     /// cool down for 5 minutes so repeated hovers never spam the
     /// network or re-prompt for location.
     func refreshIfStale() {
@@ -139,7 +147,8 @@ final class WeatherService: NSObject, ObservableObject,
         deniedOnce = true
         lastFetchAt = nil
         UserDefaults.standard.removeObject(forKey: Self.cacheKey)
-        let unavailable = State.unavailable("Location off — weather unavailable")
+        grantAfterWatchdogPending = false
+        let unavailable = State.unavailable("Location off")
         if state != unavailable { state = unavailable }
     }
 
@@ -166,6 +175,14 @@ final class WeatherService: NSObject, ObservableObject,
             else { return }
             self.generation += 1
             self.fetching = false
+            // Still waiting on the user's prompt answer when
+            // the watchdog fired: remember, so the eventual
+            // grant fetches instead of doing nothing.
+            if self.pendingLocationRequest,
+               self.locationManager.authorizationStatus
+                   == .notDetermined {
+                self.grantAfterWatchdogPending = true
+            }
             self.pendingLocationRequest = false
             self.lastAttemptAt = nil
             self.expireStaleReading()
@@ -185,6 +202,11 @@ final class WeatherService: NSObject, ObservableObject,
         case .authorized, .authorizedAlways, .authorizedWhenInUse:
             if pendingLocationRequest {
                 manager.requestLocation()
+            } else if grantAfterWatchdogPending {
+                grantAfterWatchdogPending = false
+                deniedOnce = false
+                lastAttemptAt = nil
+                refreshIfStale()
             } else if deniedOnce {
                 // Granted after a denial: retry now rather than
                 // waiting out the failure cooldown.
@@ -203,6 +225,17 @@ final class WeatherService: NSObject, ObservableObject,
                          didUpdateLocations locations: [CLLocation]) {
         guard pendingLocationRequest, let location = locations.last else { return }
         pendingLocationRequest = false
+        // Reject stale/invalid fixes: CoreLocation may hand
+        // back a cached location from somewhere else entirely,
+        // and weather for the wrong place is worse than none.
+        let age = Date().timeIntervalSince(location.timestamp)
+        guard age >= -60, age <= 5 * 60,
+              location.horizontalAccuracy >= 0,
+              location.horizontalAccuracy <= 100_000 else {
+            finishUnavailable(generation: generation,
+                              reason: "Location unavailable")
+            return
+        }
         fetchWeather(latitude: location.coordinate.latitude,
                      longitude: location.coordinate.longitude,
                      generation: generation)
@@ -216,7 +249,8 @@ final class WeatherService: NSObject, ObservableObject,
         case .denied, .restricted:
             handleDenial()
         default:
-            finishUnavailable(generation: generation)
+            finishUnavailable(generation: generation,
+                              reason: "Location unavailable")
         }
     }
 
@@ -234,6 +268,17 @@ final class WeatherService: NSObject, ObservableObject,
 
     private func fetchWeather(latitude: Double, longitude: Double,
                               generation gen: Int) {
+        // Generation + authorization rechecked before any
+        // coordinate leaves the Mac: a denial or delete-all
+        // since the location arrived stops the fetch here.
+        guard generation == gen else { return }
+        switch locationManager.authorizationStatus {
+        case .denied, .restricted:
+            handleDenial()
+            return
+        default:
+            break
+        }
         let coordinate = CLLocationCoordinate2D(latitude: latitude,
                                                 longitude: longitude)
         guard latitude.isFinite, longitude.isFinite,
@@ -270,7 +315,7 @@ final class WeatherService: NSObject, ObservableObject,
                 }
                 var current: Current
             }
-            guard let data,
+            guard let data, data.count <= 100_000,
                   let decoded = try? JSONDecoder().decode(Response.self, from: data)
             else {
                 self.finishUnavailable(generation: gen)
@@ -283,12 +328,30 @@ final class WeatherService: NSObject, ObservableObject,
                 self.finishUnavailable(generation: gen)
                 return
             }
-            self.fetchCity(latitude: latitude, longitude: longitude) { city in
-                self.finish(Reading(temperatureC: current.temperature_2m,
-                                    weatherCode: current.weather_code,
-                                    isDay: current.is_day == 1,
-                                    city: city, updatedAt: Date()),
-                            generation: gen)
+            // Recheck on the main queue before the second
+            // coordinate send (BigDataCloud reverse geocode):
+            // if the user denied location, deleted all data,
+            // or a newer fetch superseded this one while
+            // Open-Meteo was answering, the coordinates go
+            // nowhere else.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.generation == gen else { return }
+                switch self.locationManager.authorizationStatus {
+                case .denied, .restricted:
+                    self.handleDenial()
+                    return
+                default:
+                    break
+                }
+                self.fetchCity(latitude: latitude,
+                               longitude: longitude) { city in
+                    self.finish(
+                        Reading(temperatureC: current.temperature_2m,
+                                weatherCode: current.weather_code,
+                                isDay: current.is_day == 1,
+                                city: city, updatedAt: Date()),
+                        generation: gen)
+                }
             }
         }.resume()
     }
@@ -307,7 +370,7 @@ final class WeatherService: NSObject, ObservableObject,
             URLQueryItem(name: "localityLanguage", value: "en"),
         ]
         guard let url = components.url else {
-            completion("")
+            completion("Nearby")
             return
         }
         var request = URLRequest(url: url)
@@ -316,20 +379,41 @@ final class WeatherService: NSObject, ObservableObject,
             struct Response: Decodable {
                 var city: String?
                 var locality: String?
+                var principalSubdivision: String?
+                var countryName: String?
             }
             var name = ""
-            if let data,
+            if let data, data.count <= 100_000,
                let decoded = try? JSONDecoder().decode(Response.self, from: data) {
-                name = decoded.city ?? decoded.locality ?? ""
+                // Fallback chain: rural/ocean fixes often have
+                // no city but do have a region or country.
+                name = [decoded.city, decoded.locality,
+                        decoded.principalSubdivision,
+                        decoded.countryName]
+                    .compactMap { $0 }
+                    .first {
+                        !$0.trimmingCharacters(
+                            in: .whitespacesAndNewlines).isEmpty
+                    } ?? ""
             }
             let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-            completion(String(trimmed.prefix(100)))
+            completion(trimmed.isEmpty
+                       ? "Nearby" : String(trimmed.prefix(100)))
         }.resume()
     }
 
     private func finish(_ reading: Reading, generation gen: Int) {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.generation == gen else { return }
+            // Denied while fetching: the reading is dropped,
+            // never shown or cached.
+            switch self.locationManager.authorizationStatus {
+            case .denied, .restricted:
+                self.handleDenial()
+                return
+            default:
+                break
+            }
             self.watchdogWork?.cancel()
             self.watchdogWork = nil
             self.fetching = false
@@ -340,7 +424,9 @@ final class WeatherService: NSObject, ObservableObject,
         }
     }
 
-    private func finishUnavailable(generation gen: Int) {
+    private func finishUnavailable(
+        generation gen: Int,
+        reason: String = "Weather unavailable") {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.generation == gen else { return }
             self.watchdogWork?.cancel()
@@ -351,7 +437,7 @@ final class WeatherService: NSObject, ObservableObject,
             // still current enough to be honest.
             self.expireStaleReading()
             if case .ready = self.state { return }
-            let unavailable = State.unavailable("Weather unavailable")
+            let unavailable = State.unavailable(reason)
             if self.state != unavailable { self.state = unavailable }
         }
     }
@@ -382,9 +468,12 @@ final class WeatherService: NSObject, ObservableObject,
             UserDefaults.standard.removeObject(forKey: cacheKey)
             return nil
         }
+        let city = cached.city.trimmingCharacters(
+            in: .whitespacesAndNewlines)
         return Reading(temperatureC: cached.temperatureC,
                        weatherCode: cached.weatherCode, isDay: cached.isDay,
-                       city: String(cached.city.prefix(100)),
+                       city: city.isEmpty
+                           ? "Nearby" : String(city.prefix(100)),
                        updatedAt: cached.updatedAt)
     }
 

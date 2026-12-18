@@ -272,8 +272,7 @@ public enum Appcast {
     /// 1.2 needs macOS 27" instead of a misleading "up to
     /// date". An unsigned item is never reported here: it can
     /// never be installed anyway, so an unsigned-only feed still
-    /// reads "up to date" (pinned by
-    /// testUnsignedOnlyFeedIsUpToDateNeverOffered).
+    /// reads "up to date".
     public static func newestUpdate(
         in items: [Item],
         currentVersion: Version,
@@ -320,7 +319,7 @@ public enum Appcast {
                 isNewer = false
             }
             guard isNewer else { continue }
-            // Stable channel only in v1 (D-F26-2) — a
+            // Stable channel only in v1 — a
             // prerelease is never offered as an ordinary update.
             // Version("1.2-beta") > Version("1.1"), so without
             // this a signed beta in the default feed would be

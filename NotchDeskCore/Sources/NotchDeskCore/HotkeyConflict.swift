@@ -118,6 +118,53 @@ public struct HotkeyConflict: Sendable {
         (Shortcut(command: true, option: true, key: "d"), "Hide/show Dock"),
         (Shortcut(command: true, option: true, key: "escape"), "Force Quit window"),
         (Shortcut(command: true, control: true, key: "q"), "Lock screen"),
+        // Standard editing / document shortcuts. Binding one
+        // globally would steal it from every app — ⌘C must
+        // copy, ⌘V must paste, everywhere, always.
+        (Shortcut(command: true, key: "c"), "Copy"),
+        (Shortcut(command: true, key: "v"), "Paste"),
+        (Shortcut(command: true, key: "x"), "Cut"),
+        (Shortcut(command: true, key: "a"), "Select All"),
+        (Shortcut(command: true, key: "z"), "Undo"),
+        (Shortcut(command: true, shift: true, key: "z"), "Redo"),
+        (Shortcut(command: true, key: "s"), "Save"),
+        (Shortcut(command: true, key: "p"), "Print"),
+        (Shortcut(command: true, key: "f"), "Find"),
+        (Shortcut(command: true, key: "g"), "Find Next"),
+        (Shortcut(command: true, shift: true, key: "g"), "Find Previous"),
+        (Shortcut(command: true, key: "t"), "New Tab"),
+        (Shortcut(command: true, key: "n"), "New Window"),
+        (Shortcut(command: true, key: "o"), "Open"),
+        (Shortcut(command: true, key: ","), "Settings"),
+        (Shortcut(command: true, key: "`"), "Cycle Windows"),
+        (Shortcut(command: true, shift: true, key: "`"), "Cycle Windows (reverse)"),
+        (Shortcut(command: true, shift: true, key: "tab"), "App switcher (reverse)"),
+        (Shortcut(command: true, shift: true, key: "q"), "Log Out"),
+        (Shortcut(command: true, option: true, shift: true, key: "escape"),
+         "Force Quit frontmost app"),
+        (Shortcut(command: true, option: true, key: "h"), "Hide other apps"),
+        // Mission Control / Spaces: Control-arrows are the
+        // system defaults and a global binding would fight them.
+        (Shortcut(control: true, key: "up"), "Mission Control"),
+        (Shortcut(control: true, key: "down"), "App Exposé"),
+        (Shortcut(control: true, key: "left"), "Move left a Space"),
+        (Shortcut(control: true, key: "right"), "Move right a Space"),
+        // Screenshots beyond the plain ⇧⌘3/4/5 above: the
+        // Control variants copy to the clipboard instead of
+        // saving a file, and ⇧⌘6 is the Touch Bar shot.
+        (Shortcut(command: true, control: true, shift: true, key: "3"),
+         "Screenshot to clipboard (full screen)"),
+        (Shortcut(command: true, control: true, shift: true, key: "4"),
+         "Screenshot to clipboard (selection)"),
+        (Shortcut(command: true, shift: true, key: "6"), "Screenshot (Touch Bar)"),
+        // Keyboard access to the menu bar / Dock / toolbar.
+        (Shortcut(control: true, key: "f2"), "Menu bar keyboard access"),
+        (Shortcut(control: true, key: "f3"), "Dock keyboard access"),
+        (Shortcut(control: true, key: "f4"), "Window keyboard access"),
+        (Shortcut(control: true, key: "f5"), "Toolbar keyboard access"),
+        (Shortcut(control: true, key: "f6"), "Floating window keyboard access"),
+        (Shortcut(control: true, key: "f7"), "Full keyboard access"),
+        (Shortcut(control: true, key: "f8"), "Status menu keyboard access"),
     ]
     // Best-effort list: macOS has more reserved shortcuts than
     // any static list can hold (per-app and input-method shortcuts vary).

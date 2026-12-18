@@ -58,7 +58,14 @@ final class BatteryService: ObservableObject, @unchecked Sendable {
     }
 
     @Published private(set) var devices: [Device] = []
+    /// True only after a snapshot was actually read. The old
+    /// code set it after any refresh attempt, so a failed
+    /// IOKit read showed "No battery devices found" — a claim
+    /// the read never established.
     @Published private(set) var hasLoaded = false
+    /// Last read failure, shown in the tab instead of an
+    /// empty list pretending to be a result.
+    @Published private(set) var readError: String?
 
     /// IOPS change-notification source, added to the main run loop
     /// for the service's lifetime (the service lives as long as
@@ -116,12 +123,19 @@ final class BatteryService: ObservableObject, @unchecked Sendable {
         // dictionaries) is not main-thread work; only the
         // publish hops back.
         readQueue.async { [weak self] in
-            let found = Self.readDevices()
+            let result = Self.readDevices()
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.refreshInFlight = false
-                if found != self.devices { self.devices = found }
-                if !self.hasLoaded { self.hasLoaded = true }
+                if let found = result {
+                    if found != self.devices { self.devices = found }
+                    if !self.hasLoaded { self.hasLoaded = true }
+                    if self.readError != nil { self.readError = nil }
+                } else {
+                    // Failed read: keep whatever was last known
+                    // (stale beats fabricated-empty) and say so.
+                    self.readError = "Battery levels couldn't be read just now."
+                }
                 if self.refreshPending {
                     self.refreshPending = false
                     self.refresh()
@@ -142,9 +156,14 @@ final class BatteryService: ObservableObject, @unchecked Sendable {
         @convention(c) (Int32) -> Unmanaged<CFTypeRef>?
 
     private static let copyPowerSourcesByType: CopyPowerSourcesByType? = {
-        let handle = dlopen(
+        // Check the dlopen handle itself: dlsym(nil, …) searches
+        // the whole process and could bind an unrelated symbol
+        // of the same name. The handle is deliberately never
+        // dlclosed — the function pointer must stay valid for
+        // the app's lifetime.
+        guard let handle = dlopen(
             "/System/Library/Frameworks/IOKit.framework/IOKit",
-            RTLD_NOW)
+            RTLD_NOW) else { return nil }
         guard let symbol = dlsym(handle, "IOPSCopyPowerSourcesByType")
         else { return nil }
         return unsafeBitCast(symbol, to: CopyPowerSourcesByType.self)
@@ -158,7 +177,10 @@ final class BatteryService: ObservableObject, @unchecked Sendable {
     /// values is queried and the results merged — a type with no
     /// sources returns an empty snapshot, and duplicates across
     /// snapshots are removed by Power Source ID in `readDevices`.
-    private static func allDescriptions() -> [[String: Any]] {
+    /// Nil when no snapshot could be obtained at all (the
+    /// read failed); an empty array is a successful read that
+    /// found nothing. Callers must not conflate the two.
+    private static func allDescriptions() -> [[String: Any]]? {
         var snapshots: [CFTypeRef] = []
         if let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue() {
             snapshots.append(info)
@@ -170,6 +192,7 @@ final class BatteryService: ObservableObject, @unchecked Sendable {
                 }
             }
         }
+        guard !snapshots.isEmpty else { return nil }
         var descriptions: [[String: Any]] = []
         for info in snapshots {
             guard let list = IOPSCopyPowerSourcesList(info)?
@@ -184,11 +207,14 @@ final class BatteryService: ObservableObject, @unchecked Sendable {
         return descriptions
     }
 
-    private static func readDevices() -> [Device] {
+    private static func readDevices() -> [Device]? {
+        guard let descriptions = allDescriptions() else {
+            return nil
+        }
         var devices: [Device] = []
         var seenIDs: Set<String> = []
         var seenSourceIDs: Set<String> = []
-        for desc in allDescriptions() {
+        for desc in descriptions {
             // The same source can appear in several snapshots
             // (e.g. the internal battery in the public snapshot
             // and again in a by-type one). First *usable*
@@ -200,10 +226,26 @@ final class BatteryService: ObservableObject, @unchecked Sendable {
             // block a later snapshot's good entry for the same
             // device. (No Int conversion of the ID: it arrives
             // as a Double and Int(huge/NaN) would trap.)
+            // Fallback identity when there is no Power Source
+            // ID: name+type alone merged two identical
+            // accessories (two pairs of the same headphones)
+            // into one row. Transport, category and any
+            // serial/address-ish field the daemon provides
+            // distinguish them; fields that are absent simply
+            // contribute nothing.
+            let serialish = [
+                "Serial Number", "Serial", "Device Address",
+                "Bluetooth Address", "Accessory Identifier",
+                "Vendor ID", "Product ID",
+            ].compactMap { stringValue(desc, $0) }
+                .joined(separator: "|")
             let sourceID = numberValue(desc, "Power Source ID")
                 .flatMap { $0.isFinite ? "id:\($0)" : nil }
                 ?? "name:\(stringValue(desc, "Name") ?? "")|"
-                    + "\(stringValue(desc, "Type") ?? "")"
+                    + "\(stringValue(desc, "Type") ?? "")|"
+                    + "\(stringValue(desc, "Transport Type") ?? "")|"
+                    + "\(stringValue(desc, "Accessory Category") ?? "")|"
+                    + serialish
             if seenSourceIDs.contains(sourceID) { continue }
             // Skip only an explicit "not present". A missing or
             // oddly-typed value must not hide a connected device.
@@ -211,8 +253,15 @@ final class BatteryService: ObservableObject, @unchecked Sendable {
                 continue
             }
             guard let percent = percentValue(desc) else { continue }
-            seenSourceIDs.insert(sourceID)
             let type = stringValue(desc, (kIOPSTypeKey as String), "Type") ?? ""
+            // The by-type snapshots can carry the power adapter
+            // itself; it is not a battery device and must not
+            // become a row. Only this explicit non-device type
+            // is filtered — unknown accessory types are kept,
+            // since their type strings are not public and
+            // guessing would hide real devices.
+            if type.lowercased().contains("adapter") { continue }
+            seenSourceIDs.insert(sourceID)
             let rawName = stringValue(desc, (kIOPSNameKey as String), "Name") ?? ""
             let isInternal = type == (kIOPSInternalBatteryType as String)
                 || rawName.hasPrefix("InternalBattery")
@@ -232,7 +281,7 @@ final class BatteryService: ObservableObject, @unchecked Sendable {
             let category = stringValue(desc, "Accessory Category")
             // Stable, unique identity even if two accessories
             // report the same name/type/transport.
-            var id = "\(name)|\(type)|\(transport ?? "")"
+            var id = "\(name)|\(type)|\(transport ?? "")|\(serialish)"
             if seenIDs.contains(id) {
                 var suffix = 2
                 while seenIDs.contains("\(id)|\(suffix)") { suffix += 1 }

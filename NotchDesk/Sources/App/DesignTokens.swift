@@ -44,10 +44,17 @@ enum DesignTokens {
     }
 
     static func panelSize(width: Int, visibleFrame: NSRect) -> CGSize {
-        let w = min(max(CGFloat(width), panelMinWidth), panelMaxWidth,
-                    max(panelMinWidth, visibleFrame.width - 24))
+        // The 540 minimum is a layout floor, not a licence to
+        // overflow a small display: on a screen narrower than
+        // the chosen width the panel clamps to the visible
+        // frame (content truncates/scrolls) instead of
+        // hanging off both edges. Normal screens are
+        // unaffected — 540/560/600 and the fixed 305 height
+        // stand exactly as chosen.
+        let chosen = min(max(CGFloat(width), panelMinWidth), panelMaxWidth)
+        let w = min(chosen, max(280, visibleFrame.width - 8))
         // Fixed height; only a screen too short to show it shrinks it.
-        let h = min(panelHeight, max(200, visibleFrame.height - 16))
+        let h = min(panelHeight, max(160, visibleFrame.height - 8))
         return CGSize(width: w, height: h)
     }
 
@@ -70,6 +77,23 @@ enum DesignTokens {
     static var panelAnimation: Animation {
         reduceMotion ? .linear(duration: 0.01)
                      : .spring(response: 0.28, dampingFraction: 0.88)
+    }
+    /// Exit transform. Reduce Motion collapses it to a
+    /// near-instant fade; the window-snap delay in
+    /// AppState.collapsePanel shrinks to match.
+    static var collapseAnimation: Animation {
+        reduceMotion ? .linear(duration: 0.01)
+                     : .easeOut(duration: 0.16)
+    }
+    static var collapseDelay: TimeInterval {
+        reduceMotion ? 0.02 : 0.17
+    }
+    /// Small state-change animations (tab hover/selection,
+    /// drop highlight, toast). All honour Reduce Motion the
+    /// same way instead of each call site hardcoding a curve.
+    static func microAnimation(duration: Double = 0.15) -> Animation {
+        reduceMotion ? .linear(duration: 0.01)
+                     : .easeInOut(duration: duration)
     }
 }
 

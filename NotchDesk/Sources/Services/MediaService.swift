@@ -86,6 +86,30 @@ final class MediaService: ObservableObject, @unchecked Sendable {
     /// is throttled instead of writing on every poll.
     private var lastPersisted: PersistedTrack?
     private var launchWork: DispatchWorkItem?
+    private var launchWatchdogWork: DispatchWorkItem?
+    /// True after a launch-and-play until a refresh proves
+    /// Spotify is actually playing/paused with a live track.
+    /// A stopped/not-running answer in that window is a
+    /// launch failure the user must see, not a silent revert
+    /// to the remembered song.
+    private var awaitingLaunchVerification = false
+    /// When the last launch failure was shown, so a routine
+    /// refresh right after it does not clear the message
+    /// before it has been read (stale-error clearing respects
+    /// this window).
+    private var launchFailureAt: Date?
+    /// Serial queue for every last-track/artwork file write
+    /// and deletion: writes land in the order they were
+    /// issued, and a delete enqueued after them always wins.
+    /// The generation (bumped on delete-all / opt-out) drops
+    /// writes that were initiated before the delete but only
+    /// reach the queue afterwards (e.g. an artwork fetch
+    /// completing after delete-all).
+    private let persistenceQueue = DispatchQueue(
+        label: "com.notchdesk.last-track-persistence",
+        qos: .utility)
+    private var persistenceGeneration = 0
+    private let persistenceGenerationLock = NSLock()
     private var artworkKey: String?
     private var artworkFetchingKey: String?
     /// Key whose artwork fetch already failed: never retried on
@@ -93,6 +117,16 @@ final class MediaService: ObservableObject, @unchecked Sendable {
     /// artwork setting is toggled back on.
     private var artworkFailedKey: String?
     private var debounceWork: DispatchWorkItem?
+    private var debounceAllowWhenHidden = false
+    private var debounceToken = 0
+    /// In-flight artwork download, cancelled when the track,
+    /// setting or remembered song goes away instead of
+    /// completing into a state that no longer wants it.
+    private var artworkTask: URLSessionDataTask?
+    /// Bumped whenever artwork is cleared; a completion from
+    /// before the clear can never republish, even if the same
+    /// key is fetched again afterwards.
+    private var artworkGeneration = 0
     private var emptyRetryDoneFor: String?
     /// Compiled once and reused: NSAppleScript(source:) recompiles the
     /// script on every call, which was a main-thread hitch every poll.
@@ -117,20 +151,39 @@ final class MediaService: ObservableObject, @unchecked Sendable {
         var artworkURLString: String?
 
         init(_ track: Track) {
-            id = track.id
-            title = track.title
-            artist = track.artist
-            album = track.album
-            positionSeconds = track.positionSeconds
-            durationSeconds = track.durationSeconds
+            id = String(track.id.prefix(500))
+            title = String(track.title.prefix(500))
+            artist = String(track.artist.prefix(500))
+            album = String(track.album.prefix(500))
+            // Clamped before it ever reaches disk, and again
+            // on the way back in: a hand-edited or corrupt
+            // file must not produce NaN/inf/absurd progress.
+            let duration = Self.clampedDuration(track.durationSeconds)
+            durationSeconds = duration
+            positionSeconds = Self.clampedPosition(
+                track.positionSeconds, duration: duration)
             artworkURLString = track.artworkURL?.absoluteString
         }
 
+        static func clampedDuration(_ value: Double) -> Double {
+            value.isFinite ? min(max(value, 0), 604_800) : 0
+        }
+
+        static func clampedPosition(_ value: Double,
+                                    duration: Double) -> Double {
+            value.isFinite ? min(max(value, 0), duration) : 0
+        }
+
         var track: Track {
-            Track(id: id, title: title, artist: artist,
-                  album: album, isPlaying: false,
-                  positionSeconds: positionSeconds,
-                  durationSeconds: durationSeconds,
+            let duration = Self.clampedDuration(durationSeconds)
+            return Track(id: String(id.prefix(500)),
+                  title: String(title.prefix(500)),
+                  artist: String(artist.prefix(500)),
+                  album: String(album.prefix(500)),
+                  isPlaying: false,
+                  positionSeconds: Self.clampedPosition(
+                      positionSeconds, duration: duration),
+                  durationSeconds: duration,
                   sampledAt: Date(),
                   artworkURL: artworkURLString.flatMap {
                       MediaService.validArtworkURL($0)
@@ -212,6 +265,17 @@ final class MediaService: ObservableObject, @unchecked Sendable {
             object: nil, queue: .main) { [weak self] _ in
             // Hint only while music is on screen. Hidden, this
             // must not query: refresh-on-show covers the return.
+            // Known limit (deliberate): if the track changes
+            // while collapsed and Spotify then quits before the
+            // next hover, the remembered song can be the
+            // previous track until Spotify runs again. The
+            // notification payload is undocumented (no
+            // guaranteed duration/artwork/position), so it is
+            // never trusted as track data, and querying while
+            // collapsed would break the no-query-while-hidden
+            // rule (and could surface an Automation prompt
+            // with no UI). Refresh-on-show corrects the live
+            // case within a beat of hovering.
             guard let self, self.panelExpanded, self.musicVisible
             else { return }
             self.scheduleRefresh(delay: 0.15)
@@ -225,6 +289,11 @@ final class MediaService: ObservableObject, @unchecked Sendable {
             else { return }
             if !self.spotifyRunning { self.spotifyRunning = true }
             if !self.spotifyInstalled { self.spotifyInstalled = true }
+            // Spotify is up: an old "didn't start / didn't
+            // answer" message is stale now.
+            if !self.awaitingLaunchVerification {
+                self.clearStaleError()
+            }
             if self.panelExpanded, self.musicVisible {
                 self.scheduleRefresh(delay: 0.5)
             }
@@ -276,6 +345,14 @@ final class MediaService: ObservableObject, @unchecked Sendable {
                 loadPersistedLastTrack()
             }
         } else {
+            // Opting out mid-launch cancels the launch: the
+            // pending wait/run work is dropped and the
+            // open-application completion finds
+            // isLaunchingSpotify false and does nothing, so
+            // no transport command is sent for a song the
+            // user just told us to forget.
+            cancelLaunch()
+            awaitingLaunchVerification = false
             lastTrack = nil
             lastPersisted = nil
             deletePersistedFiles()
@@ -283,35 +360,107 @@ final class MediaService: ObservableObject, @unchecked Sendable {
                 isShowingLastTrack = false
                 clearTrackAndArtwork()
                 status = spotifyInstalled ? .notRunning : .notInstalled
+                if lastError != nil { lastError = nil }
+                launchFailureAt = nil
             }
         }
+    }
+
+    /// Cancels any in-flight launch-and-play. The optimistic
+    /// track is the caller's to roll back / clear.
+    private func cancelLaunch() {
+        launchWork?.cancel()
+        launchWork = nil
+        launchWatchdogWork?.cancel()
+        launchWatchdogWork = nil
+        if isLaunchingSpotify { isLaunchingSpotify = false }
+    }
+
+    /// Clears lastError unless it is a launch failure shown
+    /// moments ago that the user has not had a chance to read.
+    private func clearStaleError() {
+        guard lastError != nil else { return }
+        if let launchFailureAt,
+           Date().timeIntervalSince(launchFailureAt) < 10 {
+            return
+        }
+        lastError = nil
+        launchFailureAt = nil
     }
 
     /// Delete-all-data: forget the remembered song and its
     /// artwork cache, on disk and on screen.
     func clearLastTrack() {
-        launchWork?.cancel()
-        launchWork = nil
-        if isLaunchingSpotify { isLaunchingSpotify = false }
+        cancelLaunch()
+        awaitingLaunchVerification = false
         lastTrack = nil
         lastPersisted = nil
+        // Bumps the persistence generation and enqueues the
+        // deletion on the serial queue, so a write initiated
+        // before delete-all (queued, or an artwork fetch
+        // completing after it) can never resurrect the files.
         deletePersistedFiles()
+        if lastError != nil { lastError = nil }
+        launchFailureAt = nil
         if isShowingLastTrack {
             isShowingLastTrack = false
             clearTrackAndArtwork()
             status = spotifyInstalled ? .notRunning : .notInstalled
+        } else {
+            // Live track stays, but its in-flight artwork
+            // fetch must not persist a cover for a remembered
+            // song that no longer exists.
+            artworkGeneration += 1
+            artworkTask?.cancel()
+            artworkTask = nil
+            artworkFetchingKey = nil
+        }
+    }
+
+    // MARK: - Persistence ordering (serial queue + generation)
+
+    private func currentPersistenceGeneration() -> Int {
+        persistenceGenerationLock.lock()
+        defer { persistenceGenerationLock.unlock() }
+        return persistenceGeneration
+    }
+
+    private func bumpPersistenceGeneration() {
+        persistenceGenerationLock.lock()
+        persistenceGeneration += 1
+        persistenceGenerationLock.unlock()
+    }
+
+    /// Runs `work` on the serial persistence queue, but only
+    /// if `generation` is still current when it executes —
+    /// a delete-all/opt-out in between drops the write.
+    private func enqueuePersistence(
+        generation: Int, _ work: @escaping @Sendable () -> Void) {
+        persistenceQueue.async { [weak self] in
+            guard let self,
+                  self.currentPersistenceGeneration() == generation
+            else { return }
+            work()
         }
     }
 
     // MARK: - Last-track persistence
 
     private func loadPersistedLastTrack() {
-        guard keepLastSong,
-              let data = try? Data(contentsOf: Self.lastTrackFile),
+        guard keepLastSong else { return }
+        // Drain queued writes/deletes first: toggling the
+        // feature back on right after opting out (or after
+        // delete-all) must not read the file a queued
+        // deletion is about to remove.
+        persistenceQueue.sync {}
+        guard let data = try? Data(contentsOf: Self.lastTrackFile),
               data.count <= 100_000,
               let persisted = try? JSONDecoder().decode(
                   PersistedTrack.self, from: data),
-              !persisted.title.isEmpty else { return }
+              !persisted.title.isEmpty,
+              // A placeholder remembered by an older build is
+              // not a song; never resurrect it.
+              persisted.title != "Unknown track" else { return }
         lastPersisted = persisted
         lastTrack = persisted.track
         // Only display it when Spotify is actually installed:
@@ -353,9 +502,11 @@ final class MediaService: ObservableObject, @unchecked Sendable {
             }
             if !isShowingLastTrack { isShowingLastTrack = true }
             if status != .hasTrack { status = .hasTrack }
-            if artwork == nil {
+            if artwork == nil,
+               artworkFailedKey != Self.artworkKey(for: paused) {
                 // Cached cover first; network only if the
-                // cache file is genuinely absent.
+                // cache file is genuinely absent. A key whose
+                // fetch already failed is not retried per poll.
                 if FileManager.default.fileExists(
                     atPath: Self.lastArtworkFile.path) {
                     loadCachedArtworkFile()
@@ -377,7 +528,11 @@ final class MediaService: ObservableObject, @unchecked Sendable {
     /// updates at most every ~10 seconds of playback, and
     /// pausing always writes the exact resting position.
     private func remember(_ live: Track, force: Bool = false) {
-        guard keepLastSong else { return }
+        // The empty-metadata placeholder is never remembered:
+        // it would replace a real last song with
+        // "Unknown track" if Spotify quit in that moment.
+        guard keepLastSong, !live.title.isEmpty,
+              live.title != "Unknown track" else { return }
         var paused = live
         paused.isPlaying = false
         paused.positionSeconds = Self.interpolatedPosition(
@@ -398,22 +553,28 @@ final class MediaService: ObservableObject, @unchecked Sendable {
                 || !live.isPlaying else { return }
         guard snapshot != lastPersisted else { return }
         lastPersisted = snapshot
+        // One generation for the whole snapshot: artwork and
+        // JSON land in order on the serial queue, and a
+        // delete-all/opt-out before they execute drops both.
+        let generation = currentPersistenceGeneration()
         if identityChanged {
             if let artwork,
                artworkKey == Self.artworkKey(for: live) {
                 // Same cover already in memory (same album):
                 // keep the cache file in sync with it.
-                persistArtwork(artwork)
+                persistArtwork(artwork, generation: generation)
             } else {
                 // The old cover must not pair with the new
                 // song if Spotify quits before the new
                 // artwork loads; the fetch completion
                 // re-saves it.
-                try? FileManager.default.removeItem(
-                    at: Self.lastArtworkFile)
+                enqueuePersistence(generation: generation) {
+                    try? FileManager.default.removeItem(
+                        at: Self.lastArtworkFile)
+                }
             }
         }
-        DispatchQueue.global(qos: .utility).async {
+        enqueuePersistence(generation: generation) {
             let dir = Self.lastTrackDirectory
             try? FileManager.default.createDirectory(
                 at: dir, withIntermediateDirectories: true)
@@ -425,8 +586,15 @@ final class MediaService: ObservableObject, @unchecked Sendable {
     }
 
     private func deletePersistedFiles() {
-        try? FileManager.default.removeItem(at: Self.lastTrackFile)
-        try? FileManager.default.removeItem(at: Self.lastArtworkFile)
+        // Bump first: writes already queued execute before
+        // this deletion (serial order) and are removed by
+        // it; writes initiated earlier but enqueued later
+        // carry the old generation and are dropped.
+        bumpPersistenceGeneration()
+        persistenceQueue.async {
+            try? FileManager.default.removeItem(at: Self.lastTrackFile)
+            try? FileManager.default.removeItem(at: Self.lastArtworkFile)
+        }
     }
 
     /// Loads the cached cover for the remembered song, if the
@@ -435,17 +603,41 @@ final class MediaService: ObservableObject, @unchecked Sendable {
         guard showArtwork, artwork == nil,
               let lastTrack else { return }
         let key = Self.artworkKey(for: lastTrack)
+        guard artworkFailedKey != key else { return }
+        let generation = artworkGeneration
+        let persistGeneration = currentPersistenceGeneration()
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            guard let data = try? Data(
-                      contentsOf: Self.lastArtworkFile),
-                  data.count <= 5_000_000,
-                  let image = NSImage(data: data) else { return }
+            let data = try? Data(contentsOf: Self.lastArtworkFile)
+            let image = data.flatMap { bytes -> NSImage? in
+                guard bytes.count <= 5_000_000 else { return nil }
+                return NSImage(data: bytes)
+            }
             DispatchQueue.main.async {
-                guard let self, self.artwork == nil,
+                guard let self,
+                      self.artworkGeneration == generation,
+                      self.artwork == nil,
                       self.track.map(Self.artworkKey(for:)) == key
                 else { return }
-                self.artworkKey = key
-                self.artwork = image
+                if let image {
+                    self.artworkKey = key
+                    self.artwork = image
+                    return
+                }
+                // Corrupt/oversized cache file: delete it
+                // (ordered, generation-checked) instead of
+                // re-reading it on every poll, then fall back
+                // to the network fetch, whose own failure is
+                // negative-cached by artworkFailedKey.
+                if data != nil {
+                    self.enqueuePersistence(
+                        generation: persistGeneration) {
+                        try? FileManager.default.removeItem(
+                            at: Self.lastArtworkFile)
+                    }
+                }
+                if let track = self.track {
+                    self.loadArtwork(for: track)
+                }
             }
         }
     }
@@ -453,9 +645,14 @@ final class MediaService: ObservableObject, @unchecked Sendable {
     /// Saves the displayed cover beside the remembered track.
     /// Called when artwork loads for the current track; the
     /// image is already downscaled, so the PNG stays small.
-    private func persistArtwork(_ image: NSImage) {
-        guard keepLastSong else { return }
-        DispatchQueue.global(qos: .utility).async {
+    private func persistArtwork(_ image: NSImage,
+                                generation: Int? = nil) {
+        // Rechecked here, not just by callers: a completion
+        // landing after opt-out/delete-all (lastTrack gone)
+        // must not recreate the artwork file.
+        guard keepLastSong, lastTrack != nil else { return }
+        let gen = generation ?? currentPersistenceGeneration()
+        enqueuePersistence(generation: gen) {
             guard let tiff = image.tiffRepresentation,
                   let rep = NSBitmapImageRep(data: tiff),
                   let png = rep.representation(
@@ -521,9 +718,25 @@ final class MediaService: ObservableObject, @unchecked Sendable {
     /// longer on screen when it fires.
     private func scheduleRefresh(delay: TimeInterval,
                                  allowWhenHidden: Bool = false) {
+        // A pending command confirmation keeps its
+        // allowWhenHidden through a later visible-only
+        // schedule (hover/show): replacing it with a plain
+        // refresh would drop the confirmation entirely if
+        // the panel then collapsed, leaving optimistic state
+        // unverified. The flag only ever upgrades.
+        let allow = allowWhenHidden
+            || (debounceWork != nil && debounceAllowWhenHidden)
         debounceWork?.cancel()
+        debounceToken += 1
+        let token = debounceToken
+        debounceAllowWhenHidden = allow
         let work = DispatchWorkItem { [weak self] in
-            self?.refresh(allowWhenHidden: allowWhenHidden)
+            guard let self else { return }
+            if self.debounceToken == token {
+                self.debounceWork = nil
+                self.debounceAllowWhenHidden = false
+            }
+            self.refresh(allowWhenHidden: allow)
         }
         debounceWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
@@ -580,6 +793,12 @@ final class MediaService: ObservableObject, @unchecked Sendable {
         // "Spotify isn't installed" while Spotify was playing.)
         querying = true
         defer { querying = false }
+        // No AppleScript timeout is applied: NSAppleScript
+        // has no timeout API, and wrapping the proven scripts
+        // in an AppleScript `with timeout` clause would
+        // change their error semantics for an unproven gain.
+        // Spotify is a local process; a hang there is the
+        // one case this cannot bound from here.
         if compiledQuery == nil {
             compiledQuery = NSAppleScript(source: Self.queryScript)
         }
@@ -611,6 +830,7 @@ final class MediaService: ObservableObject, @unchecked Sendable {
                 if spotifyInstalled != installedNow { spotifyInstalled = installedNow }
             }
             showLastTrackOrClear()
+            verifyLaunchOutcome(live: false)
             return
         }
         // Spotify answered with playback state: it is installed.
@@ -621,6 +841,7 @@ final class MediaService: ObservableObject, @unchecked Sendable {
             // Running but nothing loaded: the last song stays
             // on screen paused, same as after a quit.
             showLastTrackOrClear()
+            verifyLaunchOutcome(live: false)
             restartTimer()
             return
         }
@@ -679,10 +900,31 @@ final class MediaService: ObservableObject, @unchecked Sendable {
         }
         if status != .hasTrack { status = .hasTrack }
         if lastError != nil { lastError = nil }
+        launchFailureAt = nil
+        awaitingLaunchVerification = false
         if isShowingLastTrack { isShowingLastTrack = false }
         remember(newTrack)
         loadArtwork(for: newTrack)
         if wasPlaying != newTrack.isPlaying { restartTimer() }
+    }
+
+    /// Post-launch verification: the refresh after a
+    /// launch-and-play must find a live track. Stopped /
+    /// not-running there means the play never happened —
+    /// say so instead of silently reverting to the paused
+    /// remembered song. Outside that window, a definitive
+    /// stopped/not-running answer clears stale errors
+    /// (respecting a just-shown launch failure).
+    private func verifyLaunchOutcome(live: Bool) {
+        if awaitingLaunchVerification {
+            awaitingLaunchVerification = false
+            if !live {
+                lastError = "Spotify didn't start playing. Try opening it once from Finder."
+                launchFailureAt = Date()
+            }
+            return
+        }
+        clearStaleError()
     }
 
     /// Only https artwork is ever fetched. Anything else Spotify
@@ -710,6 +952,11 @@ final class MediaService: ObservableObject, @unchecked Sendable {
         artworkKey = nil
         artworkFetchingKey = nil
         artworkFailedKey = nil
+        // Cancel + invalidate any in-flight fetch: its
+        // completion can neither republish nor persist.
+        artworkGeneration += 1
+        artworkTask?.cancel()
+        artworkTask = nil
     }
 
     private func clearTrackAndArtwork() {
@@ -728,6 +975,10 @@ final class MediaService: ObservableObject, @unchecked Sendable {
         if spotifyInstalled != installedNow { spotifyInstalled = installedNow }
         switch number {
         case -1743:
+            // Permission is the story now, not launch
+            // verification: don't let a later stopped/
+            // not-running refresh overwrite this message.
+            awaitingLaunchVerification = false
             permission = .denied
             status = .permissionDenied
             lastError = "macOS hasn't allowed NotchDesk to control Spotify. Turn it on in System Settings → Privacy & Security → Automation."
@@ -761,7 +1012,9 @@ final class MediaService: ObservableObject, @unchecked Sendable {
         let status = AEDeterminePermissionToAutomateTarget(
             target.aeDesc, typeWildCard, typeWildCard, false)
         switch status {
-        case noErr: permission = .granted
+        case noErr:
+            permission = .granted
+            clearStaleError()
         case -1743: permission = .denied
         case -1744: permission = .notDetermined
         default: break
@@ -778,6 +1031,7 @@ final class MediaService: ObservableObject, @unchecked Sendable {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.permission = status == noErr ? .granted : .denied
+                if status == noErr { self.clearStaleError() }
                 // Explicit user action in Settings: confirm once
                 // even though music is not on screen.
                 if status == noErr { self.refresh(allowWhenHidden: true) }
@@ -811,9 +1065,14 @@ final class MediaService: ObservableObject, @unchecked Sendable {
             lastError = "Spotify isn't installed on this Mac."
             return
         }
+        // Tell-block (not `tell ... to <body>`) so a
+        // multi-line body such as "next track" + play runs
+        // both verbs against Spotify in one script.
         let source = """
             if application id "com.spotify.client" is running then
-                tell application id "com.spotify.client" to \(body)
+                tell application id "com.spotify.client"
+            \(body)
+                end tell
             end if
             """
         let script: NSAppleScript
@@ -844,6 +1103,7 @@ final class MediaService: ObservableObject, @unchecked Sendable {
             return
         }
         if lastError != nil { lastError = nil }
+        launchFailureAt = nil
         scheduleRefresh(delay: 0.25, allowWhenHidden: true)
     }
 
@@ -857,20 +1117,32 @@ final class MediaService: ObservableObject, @unchecked Sendable {
 
     func togglePlayPause() {
         guard !isLaunchingSpotify else { return }
-        if !spotifyIsRunning {
-            // Spotify is quit: pressing play relaunches it and
-            // resumes. With a remembered song it shows as
-            // playing optimistically and rolls back if the
-            // launch fails; with none, plain launch + play.
-            var optimistic: Track?
-            if let previous = track {
-                var playing = previous
-                playing.isPlaying = true
-                playing.sampledAt = Date()
-                optimistic = playing
+        if isShowingLastTrack {
+            // Remembered song, whether Spotify is quit or
+            // merely stopped with nothing loaded: play means
+            // play (never playpause, which toggles a stopped
+            // player to nothing). Optimistic, rolled back on
+            // failure either way.
+            guard let previous = track else { return }
+            var optimistic = previous
+            optimistic.isPlaying = true
+            optimistic.sampledAt = Date()
+            if spotifyIsRunning {
+                track = optimistic
+                command("play", failure: "Couldn't play Spotify.",
+                        onFailure: { [weak self] in
+                            self?.rollback(to: previous,
+                                           optimistic: optimistic)
+                        })
+            } else {
+                launchAndRun(["play"], optimistic: optimistic,
+                             rollbackTo: previous)
             }
-            launchAndRun(["play"], optimistic: optimistic,
-                         rollbackTo: track)
+            return
+        }
+        if !spotifyIsRunning {
+            // Quit with no remembered song: plain launch + play.
+            launchAndRun(["play"], rollbackTo: track)
             return
         }
         guard let previous = track else {
@@ -902,6 +1174,14 @@ final class MediaService: ObservableObject, @unchecked Sendable {
             launchAndRun(["next track", "play"], rollbackTo: track)
             return
         }
+        if isShowingLastTrack || track == nil {
+            // Stopped (remembered song or nothing loaded):
+            // skip alone would stay stopped, so skip + play,
+            // exactly as the quit case above.
+            command("next track\nplay",
+                    failure: "Couldn't skip to the next track.")
+            return
+        }
         command("next track", failure: "Couldn't skip to the next track.")
     }
 
@@ -910,6 +1190,11 @@ final class MediaService: ObservableObject, @unchecked Sendable {
         if !spotifyIsRunning {
             launchAndRun(["previous track", "play"],
                          rollbackTo: track)
+            return
+        }
+        if isShowingLastTrack || track == nil {
+            command("previous track\nplay",
+                    failure: "Couldn't go to the previous track.")
             return
         }
         command("previous track",
@@ -943,7 +1228,20 @@ final class MediaService: ObservableObject, @unchecked Sendable {
         }
         isLaunchingSpotify = true
         if lastError != nil { lastError = nil }
+        launchFailureAt = nil
         if let optimistic { track = optimistic }
+        // Watchdog: if the open-application completion never
+        // fires (or the wait chain stalls), the launch must
+        // still resolve — isLaunchingSpotify stuck true would
+        // disable every transport button forever.
+        launchWatchdogWork?.cancel()
+        let watchdog = DispatchWorkItem { [weak self] in
+            guard let self, self.isLaunchingSpotify else { return }
+            self.finishLaunchFailure(rollbackTo: rollbackTo)
+        }
+        launchWatchdogWork = watchdog
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + 12, execute: watchdog)
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = false
         NSWorkspace.shared.openApplication(
@@ -1007,19 +1305,26 @@ final class MediaService: ObservableObject, @unchecked Sendable {
         var error: NSDictionary?
         _ = NSAppleScript(source: source)?
             .executeAndReturnError(&error)
-        isLaunchingSpotify = false
         if let error {
             handleScriptError(error, allowWhenHidden: true)
             if permission != .denied {
+                // finishLaunchFailure owns clearing
+                // isLaunchingSpotify (its guard requires it).
                 finishLaunchFailure(rollbackTo: rollbackTo,
                                     keepError: lastError)
-            } else if let rollbackTo {
-                track = rollbackTo
+            } else {
+                cancelLaunch()
+                if let rollbackTo { track = rollbackTo }
             }
             scheduleRefresh(delay: 0.6, allowWhenHidden: true)
             return
         }
+        cancelLaunch()
         if lastError != nil { lastError = nil }
+        launchFailureAt = nil
+        // Verify: the confirmation refresh must find a live
+        // track, or the failure is surfaced then.
+        awaitingLaunchVerification = true
         // The remembered song stays until this refresh lands
         // with live state — no flicker to an empty state.
         scheduleRefresh(delay: 0.6, allowWhenHidden: true)
@@ -1027,9 +1332,12 @@ final class MediaService: ObservableObject, @unchecked Sendable {
 
     private func finishLaunchFailure(rollbackTo: Track?,
                                      keepError: String? = nil) {
-        launchWork?.cancel()
-        launchWork = nil
-        if isLaunchingSpotify { isLaunchingSpotify = false }
+        // Guard: a stale failure (after opt-out, delete-all
+        // or a successful launch already resolved this) must
+        // not resurrect the remembered song or an error.
+        guard isLaunchingSpotify else { return }
+        cancelLaunch()
+        awaitingLaunchVerification = false
         if let rollbackTo {
             var paused = rollbackTo
             paused.isPlaying = false
@@ -1040,6 +1348,7 @@ final class MediaService: ObservableObject, @unchecked Sendable {
         }
         lastError = keepError
             ?? "Spotify didn't start. Try opening it once from Finder."
+        launchFailureAt = Date()
     }
 
     func seek(to seconds: Double) {
@@ -1097,10 +1406,15 @@ final class MediaService: ObservableObject, @unchecked Sendable {
         // New key: drop the stale image and the old keys first,
         // so the previous track's artwork never shows under this
         // track and no fetching/failed key is left behind.
+        // Any fetch for the old key is cancelled, not left to
+        // complete into the new track's state.
         if artwork != nil { artwork = nil }
         artworkKey = nil
         artworkFetchingKey = nil
         artworkFailedKey = nil
+        artworkGeneration += 1
+        artworkTask?.cancel()
+        artworkTask = nil
         guard let url = track.artworkURL,
               url.scheme?.lowercased() == "https",
               url.host != nil else {
@@ -1110,9 +1424,12 @@ final class MediaService: ObservableObject, @unchecked Sendable {
             return
         }
         artworkFetchingKey = key
+        let generation = artworkGeneration
+        let persistGeneration = currentPersistenceGeneration()
         var request = URLRequest(url: url)
         request.timeoutInterval = 15
-        URLSession.shared.dataTask(with: request) { [weak self] data, response, _ in
+        let task = URLSession.shared.dataTask(
+            with: request) { [weak self] data, response, error in
             // Decode + downscale off the main thread via
             // CGImageSource thumbnailing (display size is at most
             // 104pt, so 192px is retina-sharp and cheap to draw).
@@ -1136,12 +1453,24 @@ final class MediaService: ObservableObject, @unchecked Sendable {
                 }
             }
             DispatchQueue.main.async {
-                guard let self, self.artworkFetchingKey == key else { return }
+                guard let self, self.artworkFetchingKey == key,
+                      self.artworkGeneration == generation
+                else { return }
                 self.artworkFetchingKey = nil
+                self.artworkTask = nil
+                if (error as? URLError)?.code == .cancelled {
+                    // Cancelled by us (track/setting changed):
+                    // not a failure, never negative-cached.
+                    return
+                }
                 if let image {
                     self.artworkKey = key
                     self.artwork = image
-                    self.persistArtwork(image)
+                    // Generation captured at fetch start: a
+                    // delete-all/opt-out since then drops
+                    // this write on the persistence queue.
+                    self.persistArtwork(
+                        image, generation: persistGeneration)
                 } else {
                     // Record the failure: no retry until the
                     // track/key changes or artwork is toggled.
@@ -1150,6 +1479,8 @@ final class MediaService: ObservableObject, @unchecked Sendable {
                     self.artworkKey = nil
                 }
             }
-        }.resume()
+        }
+        artworkTask = task
+        task.resume()
     }
 }

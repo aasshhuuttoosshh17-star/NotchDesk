@@ -38,9 +38,11 @@ without stealing focus from the frontmost app.
   statistics, IOPowerSources, URLResourceValues, interface
   counters), settings (UserDefaults), and updates (Sparkle; not
   configured yet — the placeholder feed is never fetched).
-- **Views** (`NotchDesk/Sources/Views/`) — hover peek, Home (big
-  clock, weather, favourite-app launcher, Spotify, lyrics), Starvii
-  chat, Clipboard, Battery, Shelf, Stats, Settings. Dark throughout.
+- **Views** (`NotchDesk/Sources/Views/`) — hover peek (big clock
+  with the weather underneath it, Spotify), Home (big clock,
+  favourite-app launcher, Spotify, lyrics — weather is hover-only
+  and does not appear on Home), Starvii chat, Clipboard, Battery,
+  Shelf, Stats, Settings. Dark throughout.
 - **Core** (`NotchDeskCore/`) — pure logic with no AppKit: hotkey
   conflict checks and update-feed decisions. SwiftPM package; its
   tests need Swift 6.2+ (`cd NotchDeskCore && swift test`) and also
@@ -49,22 +51,33 @@ without stealing focus from the frontmost app.
 ## Storage
 
 All local, all unencrypted, and the app is not sandboxed — with one
-exception: the user's Gemini API key lives in the macOS Keychain,
-never in UserDefaults. Settings in UserDefaults (`nd.*` keys),
-including the cached weather city and last reading and the chosen
-Starvii model. Saved clipboard text as JSON in
-`~/Library/Application Support/NotchDesk/saved-clips.json`. Shelf
-files are copies in `~/Library/Application Support/NotchDesk/Shelf/`
-(with a `shelf.json` index), so they survive the originals moving.
-Starvii chats and their attachments are stored on this Mac too,
-unencrypted like the rest. Delete-all-data removes chats and
-attachments but leaves the Keychain key alone; the key is removed
-only from the Starvii section of Settings. No database, no account,
-no server of ours.
+exception: the user's Gemini API key itself lives in the macOS
+Keychain, never in UserDefaults or a file; only its last four
+characters are kept in UserDefaults (`starviiKeyHint`) so Settings
+can show which key is saved without reading the secret. Settings in
+UserDefaults (`nd.*` keys), including the cached weather city and
+last reading and the chosen Starvii model. Saved clipboard text as
+JSON in `~/Library/Application Support/NotchDesk/saved-clips.json`.
+Shelf files are copies in
+`~/Library/Application Support/NotchDesk/Shelf/` (with a
+`shelf.json` index), so they survive the originals moving. Starvii
+chats and their attachments are stored on this Mac too, unencrypted
+like the rest. So is the last Spotify track: when "keep last song
+visible" is on, its details and artwork are kept in
+`~/Library/Application Support/NotchDesk/LastTrack/`
+(`last-track.json` plus `artwork.png`) so the peek and Home can
+still show it after Spotify quits and across restarts.
+Delete-all-data removes chats, attachments and the saved last track
+but leaves the Keychain key alone; the key is removed only from the
+Starvii section of Settings. No database, no account, no server of
+ours.
 
 Network traffic is only: Starvii chat (the conversation and any
 attached images/files/videos to Google Gemini, with the user's own
-key, when the user sends a message), weather (approximate
+key, when the user sends a message — and one small key-validation
+request to Google, fetching the chosen model's metadata with the
+key and no chat content, when a key is saved in Settings so the app
+can confirm the key works), weather (approximate
 coordinates, rounded to about 1 km, to Open-Meteo and BigDataCloud;
 declining Location means no weather), lyrics (track
 title/artist/album/duration to LRCLIB), and album artwork from

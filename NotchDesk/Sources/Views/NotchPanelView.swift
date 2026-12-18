@@ -34,9 +34,11 @@ struct NotchPanelView: View {
 struct RevealModifier: ViewModifier {
     var shown: Bool
     func body(content: Content) -> some View {
+        // Reduce Motion: opacity only, no scale transform.
+        let scale: CGFloat = DesignTokens.reduceMotion ? 1 : (shown ? 1 : 0.72)
+        let scaleY: CGFloat = DesignTokens.reduceMotion ? 1 : (shown ? 1 : 0.45)
         content
-            .scaleEffect(x: shown ? 1 : 0.72, y: shown ? 1 : 0.45,
-                         anchor: .top)
+            .scaleEffect(x: scale, y: scaleY, anchor: .top)
             .opacity(shown ? 1 : 0)
     }
 }
@@ -53,6 +55,14 @@ struct PillView: View {
         Color.clear
             .contentShape(Rectangle())
             .onTapGesture { appState.expandPanel() }
+            // Invisible on screen, but a real, labelled
+            // button for VoiceOver — not a mystery element
+            // floating over the notch.
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("NotchDesk")
+            .accessibilityHint("Opens the panel")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { appState.expandPanel() }
     }
 }
 
@@ -85,6 +95,7 @@ struct HoverView: View {
             }
             .buttonStyle(.plain)
             .help("Open NotchDesk")
+            .accessibilityLabel("Open NotchDesk")
         }
         // Fixed at final size from the first frame: no relayout
         // during the reveal transform.
@@ -138,13 +149,30 @@ struct TimeSideView: View {
                     .padding(.top, 6)
             }
         }
-        .frame(width: compact ? 150 : 176, alignment: .center)
+        // At the 540 panel width the Home time zone gives
+        // back 8pt so the Spotify transport row fits beside
+        // it (see SpotifyNowPlayingView's narrow metrics).
+        .frame(width: compact ? 150
+               : (appState.expandedPanelSize.width <= 545 ? 168 : 176),
+               alignment: .center)
         .onReceive(timer) { tick in
-            // Display has no seconds: re-render only when the minute flips.
-            if Calendar.current.component(.minute, from: tick)
-                != Calendar.current.component(.minute, from: now) {
+            // Display has no seconds: re-render only when the
+            // displayed minute flips. Hour/day are compared
+            // too, with the autoupdating calendar, so a
+            // time-zone change (travel, DST) that keeps the
+            // minute but moves the hour still refreshes.
+            let calendar = Calendar.autoupdatingCurrent
+            let shown = calendar.dateComponents(
+                [.day, .hour, .minute], from: now)
+            let current = calendar.dateComponents(
+                [.day, .hour, .minute], from: tick)
+            if shown != current {
                 now = tick
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(
+            for: .NSSystemTimeZoneDidChange)) { _ in
+            now = Date()
         }
     }
 }
@@ -165,6 +193,25 @@ struct SpotifyNowPlayingView: View {
         self.appState = appState
         self.media = appState.media
         self.compact = compact
+    }
+
+    /// Home at the 540 panel width, measured: inner width
+    /// 538, Home padding 14×2 (narrow) leaves 510; time zone
+    /// 168 + spacing/divider/spacing 33 leaves 309 for
+    /// Spotify. Artwork 94 + spacing 12 leaves 203 for the
+    /// title/transport column; three 42pt transport buttons
+    /// + 12pt spacing = 150, comfortably inside it. At the
+    /// old metrics (104 artwork, 48pt buttons, 16 spacing,
+    /// 18 padding, 176 time zone) the transport row alone
+    /// needed 176pt in a 173pt column and clipped.
+    private var isNarrowHome: Bool {
+        !compact && appState.expandedPanelSize.width <= 545
+    }
+    private var artworkSize: CGFloat {
+        compact ? 78 : (isNarrowHome ? 94 : 104)
+    }
+    private var transportWidth: CGFloat {
+        compact ? 30 : (isNarrowHome ? 42 : 48)
     }
 
     var body: some View {
@@ -188,6 +235,15 @@ struct SpotifyNowPlayingView: View {
         .onChange(of: appState.settings.keepLastSong) { _, enabled in
             media.setKeepLastSong(enabled)
         }
+        // A scrub belongs to the track it started on: a track
+        // change (or live <-> remembered flip) mid-drag must
+        // not leave the seek bar pinned to a stale position
+        // for the new song.
+        .onChange(of: media.track?.id) { _, _ in seeking = nil }
+        .onChange(of: media.isShowingLastTrack) { _, _ in
+            seeking = nil
+        }
+        .onDisappear { seeking = nil }
         .onReceive(timer) { tick in
             // Only re-render while progress actually moves.
             if media.track?.isPlaying == true || seeking != nil {
@@ -231,7 +287,7 @@ struct SpotifyNowPlayingView: View {
             }
         case .hasTrack, .notRunning:
             HStack(spacing: 10) {
-                artwork(size: compact ? 78 : 96)
+                artwork(size: compact ? 78 : (isNarrowHome ? 88 : 96))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(media.spotifyRunning ? "Nothing playing" : "Spotify isn't running")
                         .font(.system(size: compact ? 13 : 15, weight: .semibold))
@@ -252,7 +308,7 @@ struct SpotifyNowPlayingView: View {
                 if media.isLaunchingSpotify {
                     ProgressView()
                         .controlSize(compact ? .small : .regular)
-                        .frame(width: compact ? 30 : 48,
+                        .frame(width: transportWidth,
                                height: compact ? 34 : 44)
                 } else {
                     transportButton("play.fill", size: compact ? 18 : 24) {
@@ -266,8 +322,9 @@ struct SpotifyNowPlayingView: View {
     private func trackView(_ track: MediaService.Track) -> some View {
         let position = seeking ?? MediaService.interpolatedPosition(of: track, now: now)
         return VStack(alignment: .leading, spacing: compact ? 8 : 14) {
-            HStack(alignment: .center, spacing: compact ? 14 : 16) {
-                artwork(size: compact ? 78 : 104)
+            HStack(alignment: .center,
+                   spacing: compact ? 14 : (isNarrowHome ? 12 : 16)) {
+                artwork(size: artworkSize)
                 VStack(alignment: .leading, spacing: compact ? 8 : 12) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(track.title)
@@ -275,8 +332,25 @@ struct SpotifyNowPlayingView: View {
                             .foregroundStyle(.white)
                             .lineLimit(1)
                             .truncationMode(.tail)
-                        if media.isShowingLastTrack,
-                           let error = media.lastError {
+                        if media.permission == .denied
+                            || media.status == .permissionDenied {
+                            // Permission loss with a (stale) live
+                            // track on screen must be visible
+                            // here, not only in the empty state.
+                            Button {
+                                media.openAutomationSettings()
+                            } label: {
+                                Text("Spotify permission needed — tap to allow")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(.orange)
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.leading)
+                            }
+                            .buttonStyle(.plain)
+                        } else if let error = media.lastError {
+                            // Live track too, not just the
+                            // remembered song: a failed command
+                            // or launch is shown where it happened.
                             Text(error)
                                 .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(.orange)
@@ -295,12 +369,14 @@ struct SpotifyNowPlayingView: View {
                                 .lineLimit(1)
                         }
                     }
-                    HStack(spacing: compact ? 10 : 16) {
-                        transportButton("backward.fill", size: compact ? 17 : 20) { media.previous() }
+                    HStack(spacing: compact ? 10
+                           : (isNarrowHome ? 12 : 16)) {
+                        transportButton("backward.fill", size: compact ? 17 : 20,
+                                        dimmed: media.isLaunchingSpotify) { media.previous() }
                         if media.isLaunchingSpotify {
                             ProgressView()
                                 .controlSize(compact ? .small : .regular)
-                                .frame(width: compact ? 30 : 48,
+                                .frame(width: transportWidth,
                                        height: compact ? 34 : 44)
                         } else {
                             transportButton(track.isPlaying ? "pause.fill" : "play.fill",
@@ -308,7 +384,8 @@ struct SpotifyNowPlayingView: View {
                                 media.togglePlayPause()
                             }
                         }
-                        transportButton("forward.fill", size: compact ? 17 : 20) { media.next() }
+                        transportButton("forward.fill", size: compact ? 17 : 20,
+                                        dimmed: media.isLaunchingSpotify) { media.next() }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -334,34 +411,53 @@ struct SpotifyNowPlayingView: View {
         }
     }
 
-    @ViewBuilder
     private func artwork(size: CGFloat) -> some View {
-        if appState.settings.showArtwork, let image = media.artwork {
-            Image(nsImage: image)
-                .resizable()
-                .aspectRatio(contentMode: .fill)
-                .frame(width: size, height: size)
-                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-        } else {
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(Color.white.opacity(0.08))
-                .frame(width: size, height: size)
-                .overlay(Image(systemName: "music.note")
-                    .font(.system(size: size * 0.36))
-                    .foregroundStyle(DesignTokens.spotifyGreen))
+        Group {
+            if appState.settings.showArtwork, let image = media.artwork {
+                Image(nsImage: image)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                    .frame(width: size, height: size)
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            } else {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(Color.white.opacity(0.08))
+                    .frame(width: size, height: size)
+                    .overlay(Image(systemName: "music.note")
+                        .font(.system(size: size * 0.36))
+                        .foregroundStyle(DesignTokens.spotifyGreen))
+            }
         }
+        // Decorative: title/artist text carries the meaning.
+        .accessibilityHidden(true)
     }
 
     private func transportButton(_ icon: String, size: CGFloat,
+                                 dimmed: Bool = false,
                                  action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: size, weight: .semibold))
                 .foregroundStyle(.white)
-                .frame(width: compact ? 30 : 48, height: compact ? 34 : 44)
+                .frame(width: transportWidth, height: compact ? 34 : 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(Self.transportLabel(for: icon))
+        // While Spotify is launching, prev/next are inert
+        // (the service guards them): show that instead of
+        // looking tappable and doing nothing.
+        .disabled(dimmed)
+        .opacity(dimmed ? 0.35 : 1)
+    }
+
+    private static func transportLabel(for icon: String) -> String {
+        switch icon {
+        case "backward.fill": return "Previous track"
+        case "forward.fill": return "Next track"
+        case "pause.fill": return "Pause"
+        default: return "Play"
+        }
     }
 }
 
@@ -400,6 +496,18 @@ struct SeekBar: View {
                 })
         }
         .frame(height: 18)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Seek")
+        .accessibilityValue(
+            "\(StatsFormat.trackTime(min(max(position, 0), duration))) of \(StatsFormat.trackTime(duration))")
+        .accessibilityAdjustableAction { direction in
+            // VoiceOver increment/decrement: 5-second steps,
+            // committed immediately like a drag release.
+            let step: Double = direction == .increment ? 5 : -5
+            let target = min(max(position + step, 0), duration)
+            onScrub(target)
+            onCommit(target)
+        }
     }
 
     private func clamped(_ x: CGFloat, width: CGFloat) -> Double {
@@ -424,10 +532,8 @@ struct ExpandedView: View {
     @State private var shelfDropTargeted = false
     /// Tab under the cursor, for hover feedback in the header.
     @State private var hoveredTab: PanelTab?
-    // BEGIN BATCH B (drop-toast timing only)
     @State private var shelfToastIsFailure = false
     @State private var shelfToastClearWork: DispatchWorkItem?
-    // END BATCH B
 
     var body: some View {
         VStack(spacing: 0) {
@@ -465,8 +571,10 @@ struct ExpandedView: View {
             }
         }
         .overlay(alignment: .bottom) { shelfToastView }
-        .animation(.easeInOut(duration: 0.15), value: shelfDropTargeted)
-        .animation(.easeInOut(duration: 0.18), value: appState.shelfToast)
+        .animation(DesignTokens.microAnimation(duration: 0.15),
+                   value: shelfDropTargeted)
+        .animation(DesignTokens.microAnimation(duration: 0.18),
+                   value: appState.shelfToast)
         // Fixed at the final panel size from the first frame, so
         // content never reflows or clips during the reveal.
         .frame(width: appState.expandedPanelSize.width - 2, // minus .padding(1) below
@@ -505,15 +613,13 @@ struct ExpandedView: View {
     private var shelfToastView: some View {
         if let toast = appState.shelfToast {
             HStack(spacing: 7) {
-                // BEGIN BATCH B (drop-toast timing only)
-                Image(systemName: shelfToastIsFailure
+                            Image(systemName: shelfToastIsFailure
                       ? "exclamationmark.circle.fill"
                       : "checkmark.circle.fill")
                     .font(.system(size: 14))
                     .foregroundStyle(shelfToastIsFailure
                                      ? Color.orange
                                      : DesignTokens.spotifyGreen)
-                // END BATCH B
                 Text(toast)
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(.white)
@@ -525,11 +631,12 @@ struct ExpandedView: View {
                                             lineWidth: 1))
             .padding(.bottom, 14)
             .allowsHitTesting(false)
-            .transition(.opacity.combined(with: .move(edge: .bottom)))
+            .transition(DesignTokens.reduceMotion
+                        ? .opacity
+                        : .opacity.combined(with: .move(edge: .bottom)))
         }
     }
 
-    // BEGIN BATCH B (drop-toast timing only)
     /// Drop on a non-Shelf tab: load every file/image, save to
     /// the Shelf, stay on the current tab. The toast appears
     /// only after the service reports the real added/failed
@@ -652,7 +759,6 @@ struct ExpandedView: View {
         DispatchQueue.main.asyncAfter(
             deadline: .now() + (failure ? 3 : 1.8), execute: work)
     }
-    // END BATCH B
 
     private var header: some View {
         // Seven categories spread evenly across the full
@@ -661,16 +767,28 @@ struct ExpandedView: View {
         // divides the slack into seven equal gaps, so the
         // spacing is balanced at every panel width instead
         // of the tabs packing left with one big empty gap
-        // before the chevron. Pills measure ~460 in total
-        // (labels fixedSize, never shrink), leaving gaps of
-        // roughly 4pt at 540 wide, 7pt at 560 and 13pt at
-        // 600 — proper space everywhere, no clipping.
-        HStack(spacing: 0) {
+        // before the chevron.
+        //
+        // Measured at 540: inner width 538, header padding
+        // 10×2 and the 28pt chevron leave 490 for pills +
+        // seven spacers. Full-size pills (14 icon + 4
+        // spacing + ~256 of 11.5pt labels + 12 padding)
+        // total ~466, leaving ~24 of slack — barely 3pt a
+        // gap, and any label measuring wider clips. So at
+        // 540 the pills shrink slightly (12 icon, 3 spacing,
+        // 11pt labels, 5 padding, 8 header padding, 24
+        // chevron), freeing ~50pt for ~10pt even gaps. 560
+        // and 600 keep the original metrics untouched.
+        let narrow = appState.expandedPanelSize.width <= 545
+        return HStack(spacing: 0) {
             ForEach(PanelTab.allCases, id: \.self) { tab in
                 Button {
+                    // A modal alert/picker owns its tab.
+                    guard !appState.modalPinned
+                            || tab == appState.tab else { return }
                     appState.tab = tab
                 } label: {
-                    HStack(spacing: 4) {
+                    HStack(spacing: narrow ? 3 : 4) {
                         // Every icon sits in the same 14×14 box
                         // so labels start on one line and the
                         // Starvii star matches the SF symbols
@@ -682,19 +800,20 @@ struct ExpandedView: View {
                                     .aspectRatio(contentMode: .fit)
                             } else {
                                 Image(systemName: tab.icon)
-                                    .font(.system(size: 10.5,
+                                    .font(.system(size: narrow ? 9.5 : 10.5,
                                                   weight: .semibold))
                             }
                         }
-                        .frame(width: 14, height: 14)
+                        .frame(width: narrow ? 12 : 14,
+                               height: narrow ? 12 : 14)
                         Text(tab.rawValue)
-                            .font(.system(size: 11.5,
+                            .font(.system(size: narrow ? 11 : 11.5,
                                           weight: .semibold))
                             .lineLimit(1)
                             .fixedSize(horizontal: true,
                                        vertical: false)
                     }
-                    .padding(.horizontal, 6)
+                    .padding(.horizontal, narrow ? 5 : 6)
                     .frame(height: 26)
                     .background(Capsule().fill(
                         appState.tab == tab
@@ -709,6 +828,9 @@ struct ExpandedView: View {
                     .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(tab.rawValue)
+                .accessibilityAddTraits(
+                    appState.tab == tab ? [.isSelected] : [])
                 .onHover { inside in
                     hoveredTab = inside ? tab : nil
                 }
@@ -720,16 +842,19 @@ struct ExpandedView: View {
                 Image(systemName: "chevron.compact.up")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(DesignTokens.secondaryText)
-                    .frame(width: 28, height: 26)
+                    .frame(width: narrow ? 24 : 28, height: 26)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help("Close")
+            .accessibilityLabel("Close NotchDesk")
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, narrow ? 8 : 10)
         .padding(.vertical, 10)
-        .animation(.easeOut(duration: 0.12), value: hoveredTab)
-        .animation(.easeOut(duration: 0.12), value: appState.tab)
+        .animation(DesignTokens.microAnimation(duration: 0.12),
+                   value: hoveredTab)
+        .animation(DesignTokens.microAnimation(duration: 0.12),
+                   value: appState.tab)
     }
 }
 
@@ -785,7 +910,10 @@ struct HomeView: View {
                     .frame(height: 70)
             }
         }
-        .padding(.horizontal, 18)
+        // 14 at the 540 width (transport-row fit, measured
+        // in SpotifyNowPlayingView); 18 otherwise.
+        .padding(.horizontal,
+                 appState.expandedPanelSize.width <= 545 ? 14 : 18)
         .padding(.vertical, 9)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
@@ -801,10 +929,8 @@ struct HomeView: View {
 /// inside it. No measurement machinery — the panel height never
 /// changes, so there is nothing to fit. (The old content-fit
 /// measurement inside scroll content also made Stats/Settings
-/// scrolling laggy.) `height` is only for the standalone
-/// Settings window, which is not part of the panel.
+/// scrolling laggy.)
 struct PanelScroll<Content: View>: View {
-    var height: CGFloat? = nil
     @ViewBuilder var content: Content
 
     var body: some View {
@@ -813,9 +939,7 @@ struct PanelScroll<Content: View>: View {
         }
         .scrollIndicators(.hidden)
         .scrollBounceBehavior(.basedOnSize)
-        .frame(maxWidth: .infinity,
-               minHeight: height,
-               maxHeight: height ?? .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
@@ -824,25 +948,35 @@ struct PanelScroll<Content: View>: View {
 enum ClockFormat {
     // Formatters are expensive to allocate; create once, reuse forever.
     // (Previously 2-3 fresh DateFormatters per clock tick.)
+    // autoupdatingCurrent time zone/locale on every cached
+    // formatter: a plain DateFormatter snapshots the zone at
+    // creation, so the clock would keep the old zone after
+    // travel/DST until relaunch.
     private static let time12: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = .autoupdatingCurrent
         f.dateFormat = "h:mm"
         return f
     }()
     private static let time24: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = .autoupdatingCurrent
         f.dateFormat = "HH:mm"
         return f
     }()
     private static let shortDateFormatter: DateFormatter = {
         let f = DateFormatter()
+        f.locale = .autoupdatingCurrent
+        f.timeZone = .autoupdatingCurrent
         f.dateFormat = "EEE d MMM"
         return f
     }()
     private static let dateFormatter: DateFormatter = {
         let f = DateFormatter()
+        f.locale = .autoupdatingCurrent
+        f.timeZone = .autoupdatingCurrent
         f.dateFormat = "EEE, d MMMM yyyy"
         return f
     }()

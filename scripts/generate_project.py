@@ -19,6 +19,7 @@ then simply reports updates as unavailable.
 """
 import hashlib
 import os
+import re
 import sys
 from typing import Optional
 
@@ -59,6 +60,44 @@ CORE_SOURCES = collect("NotchDeskCore/Sources")
 CORE_TEST_SOURCES = collect("NotchDeskCore/Tests")
 APP_TEST_SOURCES = collect("NotchDesk/Tests")
 
+# Resources the project references by hardcoded path (build
+# settings and file references below). If one is missing the
+# generated project would only fail later, inside Xcode, with a
+# confusing error — so check up front and fail loudly instead.
+REQUIRED_RESOURCES = [
+    "NotchDesk/Resources/PrivacyInfo.xcprivacy",
+    "NotchDesk/Resources/Assets.xcassets",
+    "NotchDesk/Resources/Info.plist",
+    "NotchDesk/Resources/NotchDesk.entitlements",
+    "NotchDesk/Resources/NotchDesk-Debug.entitlements",
+]
+
+
+def check_required_resources() -> list[str]:
+    return [p for p in REQUIRED_RESOURCES
+            if not os.path.exists(os.path.join(ROOT, p))]
+
+
+def existing_development_team() -> str:
+    """The DEVELOPMENT_TEAM already in the committed project, if any.
+
+    Setting a Personal Team in Xcode writes it into project.pbxproj;
+    regenerating used to wipe it back to empty, so the next build
+    failed signing until it was set again. Preserve the first
+    non-empty value found. A fresh clone has none (""), which is
+    also what CI regenerates, so the regenerate-diff check still
+    passes on the committed project."""
+    pbxproj = os.path.join(PROJ_DIR, "project.pbxproj")
+    try:
+        with open(pbxproj) as f:
+            text = f.read()
+    except OSError:
+        return ""
+    for match in re.finditer(r'DEVELOPMENT_TEAM\s*=\s*"?([A-Za-z0-9]*)"?\s*;', text):
+        if match.group(1):
+            return match.group(1)
+    return ""
+
 
 # pbxproj
 
@@ -89,6 +128,10 @@ def build_pbxproj() -> str:
     # too, not just paths in build settings.
     info_plist_ref = fileref("NotchDesk/Resources/Info.plist", "text.plist.xml")
     entitlements_ref = fileref("NotchDesk/Resources/NotchDesk.entitlements", "text.plist.xml")
+    # The Debug entitlements (CODE_SIGN_ENTITLEMENTS in the Debug
+    # app config below) get a file reference too, so they are
+    # visible and editable in Xcode like the Release ones.
+    debug_entitlements_ref = fileref("NotchDesk/Resources/NotchDesk-Debug.entitlements", "text.plist.xml")
 
     # Product references
     app_product = uid("product:NotchDesk.app")
@@ -151,12 +194,23 @@ def build_pbxproj() -> str:
     fw_core = uid("frameworks:core")
     add("PBXFrameworksBuildPhase", fw_core,
         "{isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; }")
+    # Both test targets import NotchDeskCore (the core tests
+    # @testable-import it, the app tests import it alongside the
+    # app), so both link the Core framework. A target dependency
+    # alone only orders the build — without these Frameworks-phase
+    # entries the link fails with "no such module" / undefined
+    # symbols. Distinct build-file IDs per target: the same
+    # product linked from two targets needs two PBXBuildFiles.
     fw_coretest = uid("frameworks:coretest")
+    coretest_core_bf = uid("buildfile:core-framework-link-coretest")
+    add("PBXBuildFile", coretest_core_bf, "{isa = PBXBuildFile; fileRef = %s; }" % core_product)
     add("PBXFrameworksBuildPhase", fw_coretest,
-        "{isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; }")
+        "{isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (%s); runOnlyForDeploymentPostprocessing = 0; }" % coretest_core_bf)
     fw_apptest = uid("frameworks:apptest")
+    apptest_core_bf = uid("buildfile:core-framework-link-apptest")
+    add("PBXBuildFile", apptest_core_bf, "{isa = PBXBuildFile; fileRef = %s; }" % core_product)
     add("PBXFrameworksBuildPhase", fw_apptest,
-        "{isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; }")
+        "{isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (%s); runOnlyForDeploymentPostprocessing = 0; }" % apptest_core_bf)
 
     # Embed frameworks phase: the app embeds NotchDeskCore.
     # Sparkle needs no explicit embed entry — Xcode embeds dynamic
@@ -201,7 +255,8 @@ def build_pbxproj() -> str:
     core_sources_group = folder_group("NotchDeskCore/Sources")
     coretest_group = folder_group("NotchDeskCore/Tests")
     apptest_group = folder_group("NotchDesk/Tests")
-    resource_children = [privacy_ref, assets_ref, info_plist_ref, entitlements_ref]
+    resource_children = [privacy_ref, assets_ref, info_plist_ref, entitlements_ref,
+                         debug_entitlements_ref]
     resources_group = group("Resources", "Resources", resource_children, "NotchDesk/Resources")
 
     app_group = group("NotchDesk", "NotchDesk", [app_sources_group, resources_group], "NotchDesk")
@@ -237,6 +292,14 @@ def build_pbxproj() -> str:
     dep_at = uid("dep:apptest->app")
     add("PBXTargetDependency", dep_at,
         "{isa = PBXTargetDependency; target = %s; targetProxy = %s; }" % (app_target, proxy_at))
+    # App test target -> core (it links the framework directly,
+    # so it depends on it directly, not only through the app)
+    proxy_atc = uid("proxy:apptest->core")
+    add("PBXContainerItemProxy", proxy_atc,
+        "{isa = PBXContainerItemProxy; containerPortal = %s; proxyType = 1; remoteGlobalIDString = %s; remoteInfo = NotchDeskCore; }" % (project_id, core_target))
+    dep_atc = uid("dep:apptest->core")
+    add("PBXTargetDependency", dep_atc,
+        "{isa = PBXTargetDependency; target = %s; targetProxy = %s; }" % (core_target, proxy_atc))
 
     def target(oid: str, name: str, product_type: str, product_ref: str, phases: list[str],
                deps: list[str], config_list: str, package_products: Optional[list[str]] = None) -> None:
@@ -266,7 +329,7 @@ def build_pbxproj() -> str:
     target(coretest_target, "NotchDeskCoreTests", "com.apple.product-type.bundle.unit-test", coretest_product,
            [coretest_sources, fw_coretest], [dep_ct], coretest_configs)
     target(apptest_target, "NotchDeskTests", "com.apple.product-type.bundle.unit-test", apptest_product,
-           [apptest_sources, fw_apptest], [dep_at], apptest_configs)
+           [apptest_sources, fw_apptest], [dep_at, dep_atc], apptest_configs)
 
     # Build configurations --------------------------------------------
     def config(name: str, settings: dict[str, str]) -> str:
@@ -286,7 +349,10 @@ def build_pbxproj() -> str:
         "CLANG_ENABLE_MODULES": "YES",
         "CODE_SIGN_STYLE": "Automatic",
         "CURRENT_PROJECT_VERSION": "1",
-        "DEVELOPMENT_TEAM": "",
+        # Preserved from the existing project.pbxproj so setting
+        # a Personal Team in Xcode survives regeneration; "" on
+        # a fresh clone / in CI.
+        "DEVELOPMENT_TEAM": existing_development_team(),
         "ENABLE_HARDENED_RUNTIME": "YES",  # Developer ID signing + notarisation require Hardened Runtime
         "INFOPLIST_FILE": "NotchDesk/Resources/Info.plist",
         "LD_RUNPATH_SEARCH_PATHS": "$(inherited) @executable_path/../Frameworks",
@@ -326,7 +392,10 @@ def build_pbxproj() -> str:
         "SKIP_INSTALL": "YES",
         "SWIFT_VERSION": "6.0",
     }
-    core_debug = config("Debug", base_core)
+    # ENABLE_TESTABILITY is Debug-only, like the app target: the
+    # core tests @testable-import NotchDeskCore, and Release
+    # shouldn't ship test hooks.
+    core_debug = config("Debug", {**base_core, "ENABLE_TESTABILITY": "YES"})
     core_release = config("Release", base_core)
     config_list(core_configs, core_debug, core_release)
 
@@ -334,6 +403,11 @@ def build_pbxproj() -> str:
         "CLANG_ENABLE_MODULES": "YES",
         "CODE_SIGN_STYLE": "Automatic",
         "GENERATE_INFOPLIST_FILE": "YES",
+        # Both test bundles link NotchDeskCore.framework (see the
+        # Frameworks phases above); @executable_path covers the
+        # app-hosted tests (the framework is embedded in the
+        # app), @loader_path the test bundle itself.
+        "LD_RUNPATH_SEARCH_PATHS": "$(inherited) @executable_path/../Frameworks @loader_path/../Frameworks",
         "MACOSX_DEPLOYMENT_TARGET": "26.0",
         "PRODUCT_BUNDLE_IDENTIFIER": "com.notchdesk.mac.$(TARGET_NAME)",
         "PRODUCT_NAME": "$(TARGET_NAME)",
@@ -432,6 +506,13 @@ def write_scheme(name: str, entries: str, test_action: str, launch_target: tuple
 
 
 def main() -> int:
+    missing = check_required_resources()
+    if missing:
+        print("error: required resource(s) missing, refusing to "
+              "generate a project that references them:", file=sys.stderr)
+        for path in missing:
+            print("  missing: %s" % path, file=sys.stderr)
+        return 1
     os.makedirs(PROJ_DIR, exist_ok=True)
     os.makedirs(XCSCHEMES, exist_ok=True)
     pbxproj = build_pbxproj()

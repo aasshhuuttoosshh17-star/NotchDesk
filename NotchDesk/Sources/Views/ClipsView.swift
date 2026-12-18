@@ -143,8 +143,9 @@ struct ClipsView: View {
         .frame(height: 34)
     }
 
-    /// Input row in the button's place: type or paste (no length
-    /// limit; the box grows to 4 lines, then scrolls inside, and
+    /// Input row in the button's place: type or paste (up to
+    /// the generous 1 MB ceiling; the box grows to 4 lines,
+    /// then scrolls inside, and
     /// the list below shrinks/scrolls within the fixed panel
     /// height), cancel, and Save at the rightmost end.
     /// Return inserts a newline (multiline text), ⌘Return saves,
@@ -220,10 +221,12 @@ struct ClipsView: View {
     private func saveDraft() {
         let text = trimmedDraft
         guard !text.isEmpty else { return }
-        // On a disk-write failure keep the editor open with the
-        // draft intact (the error shows above the list) instead
-        // of closing as if it saved; pressing Save again retries.
-        guard clips.add(text: text) != .failed else { return }
+        // On a disk-write failure (or the 1 MB ceiling) keep
+        // the editor open with the draft intact (the error
+        // shows above the list) instead of closing as if it
+        // saved; pressing Save again retries.
+        let result = clips.add(text: text)
+        guard result != .failed, result != .tooLarge else { return }
         clips.editorDraft = ""
         inputFocused = false
         withAnimation(DesignTokens.panelAnimation) { clips.editorOpen = false }
@@ -285,6 +288,9 @@ struct ClipsView: View {
             Text("No saved text yet")
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(.white)
+            Text("Saved texts are stored unencrypted on this Mac.")
+                .font(.system(size: 11))
+                .foregroundStyle(DesignTokens.tertiaryText)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.vertical, 18)

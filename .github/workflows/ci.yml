@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -23,6 +24,15 @@ jobs:
       - uses: swift-actions/setup-swift@v2
         with:
           swift-version: "6.2"
+      - name: Cache SwiftPM build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/org.swift.swiftpm
+            NotchDeskCore/.build
+          key: ${{ runner.os }}-core-swiftpm-${{ hashFiles('NotchDeskCore/Package.swift') }}
+          restore-keys: |
+            ${{ runner.os }}-core-swiftpm-
       - run: swift test
         working-directory: NotchDeskCore
 
@@ -64,6 +74,21 @@ jobs:
             git diff -- NotchDesk.xcodeproj || true
             exit 1
           fi
+      - name: Cache SwiftPM packages and DerivedData
+        uses: actions/cache@v4
+        with:
+          # Sparkle is fetched via Swift Package Manager into
+          # DerivedData's SourcePackages; caching both avoids
+          # re-downloading and recompiling it on every run.
+          # Package.resolved may not be committed yet, so the
+          # key also hashes the project file and the core
+          # package manifest.
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            ~/Library/Developer/Xcode/DerivedData
+          key: ${{ runner.os }}-xcode-spm-${{ hashFiles('NotchDesk.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved', 'NotchDesk.xcodeproj/project.pbxproj', 'NotchDeskCore/Package.swift') }}
+          restore-keys: |
+            ${{ runner.os }}-xcode-spm-
       - name: Build app
         run: |
           xcodebuild -project NotchDesk.xcodeproj -scheme NotchDesk \
@@ -78,4 +103,13 @@ jobs:
         run: |
           xcodebuild -project NotchDesk.xcodeproj -scheme NotchDeskTests \
             -destination 'platform=macOS' -configuration Debug test \
+            CODE_SIGNING_ALLOWED=NO
+      - name: Build app (Release, unsigned)
+        run: |
+          # Release catches optimisation-only and testability
+          # problems the Debug build hides. Unsigned: CI has no
+          # signing identity, and this only checks it compiles
+          # and links.
+          xcodebuild -project NotchDesk.xcodeproj -scheme NotchDesk \
+            -destination 'platform=macOS' -configuration Release build \
             CODE_SIGNING_ALLOWED=NO

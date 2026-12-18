@@ -51,6 +51,11 @@ final class SystemMetricsService: ObservableObject, @unchecked Sendable {
         var networkUpKBps: Double?
         var networkInterface: String?
         var networkIP: String?
+        /// When the slow fields (battery, disk, primary
+        /// interface/IP) were last actually read, so the UI
+        /// can label their age instead of implying every
+        /// number on the card is one second old.
+        var slowUpdatedAt: Date?
 
         /// Values rounded to (slightly finer than) what the UI
         /// prints, so equality means "nothing on screen would
@@ -106,6 +111,11 @@ final class SystemMetricsService: ObservableObject, @unchecked Sendable {
     private var lastNetworkCounters: [String: (received: UInt32, sent: UInt32)]?
     private var lastNetworkSampleAt: Date?
     private var tick = 0
+    /// Wall-clock of the last slow-field read. The old
+    /// tick % 15 cadence meant "every 15 ticks": 15s at a 1s
+    /// interval but 75s at 5s, with nothing on screen saying
+    /// so. Slow fields now refresh on elapsed time.
+    private var lastSlowSampleAt: Date?
     private var cachedPrimary: (name: String?, ip: String?) = (nil, nil)
     private let queue = DispatchQueue(label: "notchdesk.metrics", qos: .utility)
     /// Bumped on every start/stop (main thread). A sample or
@@ -141,6 +151,7 @@ final class SystemMetricsService: ObservableObject, @unchecked Sendable {
             guard let self else { return }
             self.queueGeneration = gen
             self.tick = 0
+            self.lastSlowSampleAt = nil
             self.lastCores = nil
             self.lastNetworkCounters = nil
             self.lastNetworkSampleAt = nil
@@ -197,20 +208,25 @@ final class SystemMetricsService: ObservableObject, @unchecked Sendable {
 
         memory(into: &m)
 
-        // Battery/disk change slowly: every ~15 ticks is plenty.
-        if tick == 1 || tick % 15 == 0 {
+        // Battery/disk/interface change slowly: refresh on
+        // wall-clock (~every 15 seconds whatever the sample
+        // interval), and stamp the read so Stats can label
+        // how old those fields are. Primary is refreshed
+        // before the rates so the rate filter below uses the
+        // current primary, not last cycle's.
+        if lastSlowSampleAt == nil
+            || now.timeIntervalSince(lastSlowSampleAt!) >= 15 {
+            lastSlowSampleAt = now
             battery(into: &m)
             disk(into: &m)
-        }
-
-        let net = networkRates(now: now)
-        m.networkDownKBps = net?.down
-        m.networkUpKBps = net?.up
-        // Primary interface/IP rarely change; SCDynamicStore + getifaddrs
-        // every second was wasted work. Refresh every ~15 ticks.
-        if tick == 1 || tick % 15 == 0 {
             cachedPrimary = primaryInterface()
         }
+        m.slowUpdatedAt = lastSlowSampleAt
+
+        let net = networkRates(now: now,
+                               primary: cachedPrimary.name)
+        m.networkDownKBps = net?.down
+        m.networkUpKBps = net?.up
         m.networkInterface = cachedPrimary.name
         m.networkIP = cachedPrimary.ip
 
@@ -552,7 +568,8 @@ final class SystemMetricsService: ObservableObject, @unchecked Sendable {
         return physical.isEmpty ? tunnel : physical
     }
 
-    private func networkRates(now: Date) -> (down: Double, up: Double)? {
+    private func networkRates(now: Date,
+                              primary: String?) -> (down: Double, up: Double)? {
         guard let current = networkCounters() else {
             lastNetworkCounters = nil
             lastNetworkSampleAt = nil
@@ -565,23 +582,57 @@ final class SystemMetricsService: ObservableObject, @unchecked Sendable {
         guard let previous = lastNetworkCounters,
               let sampledAt = lastNetworkSampleAt else { return nil }
         return Self.networkRates(previous: previous, current: current,
-                                 elapsed: now.timeIntervalSince(sampledAt))
+                                 elapsed: now.timeIntervalSince(sampledAt),
+                                 primary: primary)
     }
 
     static func networkRates(previous: [String: (received: UInt32, sent: UInt32)],
                              current: [String: (received: UInt32, sent: UInt32)],
-                             elapsed: TimeInterval) -> (down: Double, up: Double)? {
-        guard elapsed > 0 else { return nil }
+                             elapsed: TimeInterval,
+                             primary: String? = nil) -> (down: Double, up: Double)? {
+        // A non-positive or very long elapsed (sleep, clock
+        // change) makes any delta meaningless as a rate.
+        guard elapsed > 0, elapsed <= 60 else { return nil }
+        // Spike/reset cap: 32-bit counters wrap, and the
+        // modulo delta handles a genuine wrap — but an
+        // interface reset (driver reload, link renegotiation)
+        // zeroes the counter, which modulo arithmetic reads
+        // as ~4 GB transferred in one interval. No interface
+        // on this Mac sustains more than ~10 Gbit/s, so a
+        // per-interface delta past that bound for the elapsed
+        // time is a reset, not traffic: that direction is
+        // dropped for this sample instead of flashing a
+        // multi-GB/s spike. If every direction is dropped,
+        // the rate is unknown (nil), never a fake number.
+        let maxPlausibleBytes = elapsed * 1_250_000_000
         var downBytes: UInt64 = 0
         var upBytes: UInt64 = 0
         var matched = false
+        var counted = false
         for (name, now) in current {
+            // Primary interface only, when it is among the
+            // counters: summing every physical interface
+            // double-counts bridged/virtual pairs carrying
+            // the same traffic. No primary (or it vanished)
+            // falls back to the sum, as before.
+            if let primary, current[primary] != nil,
+               name != primary {
+                continue
+            }
             guard let before = previous[name] else { continue }
             matched = true
-            downBytes += UInt64(now.received &- before.received)
-            upBytes += UInt64(now.sent &- before.sent)
+            let down = UInt64(now.received &- before.received)
+            let up = UInt64(now.sent &- before.sent)
+            if Double(down) <= maxPlausibleBytes {
+                downBytes += down
+                counted = true
+            }
+            if Double(up) <= maxPlausibleBytes {
+                upBytes += up
+                counted = true
+            }
         }
-        guard matched else { return nil }
+        guard matched, counted else { return nil }
         return (down: Double(downBytes) / elapsed / 1000,
                 up: Double(upBytes) / elapsed / 1000)
     }

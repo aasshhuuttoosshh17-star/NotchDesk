@@ -60,6 +60,11 @@ enum GeminiError: Error, Sendable, Equatable {
     case offline
     case safetyBlocked
     case modelNotFound
+    /// An uploaded file's URI is dead (Google deletes uploads
+    /// after ~48h, or the key changed). Distinct from
+    /// modelNotFound so the caller can re-upload once instead
+    /// of telling the user their model is unavailable.
+    case expiredFile
     case tooLarge
     case unsupported(String)
     case server(String)
@@ -96,6 +101,10 @@ enum GeminiError: Error, Sendable, Equatable {
         case .modelNotFound:
             return "That Gemini model is not available for this "
                 + "API key. Pick a different model in Settings."
+        case .expiredFile:
+            return "Google's uploaded copy of an attachment has "
+                + "expired. Try sending again — it will be "
+                + "re-uploaded."
         case .tooLarge:
             return "That message or attachment is too large for "
                 + "Gemini. Try a smaller file or a shorter "
@@ -250,6 +259,16 @@ final class GeminiClient: @unchecked Sendable {
 
         var accumulated = ""
         var finishReason: String?
+        // A 404 on a request that references uploaded files
+        // is far more likely a dead file URI (~48h expiry)
+        // than a vanished model; map it so the caller can
+        // re-upload instead of blaming the model.
+        let hasFileReference = turns.contains { turn in
+            turn.parts.contains {
+                if case .fileData = $0 { return true }
+                return false
+            }
+        }
         do {
             let (bytes, response) = try await session.bytes(for: request)
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
@@ -263,7 +282,8 @@ final class GeminiClient: @unchecked Sendable {
                 }
                 throw Self.mapHTTPError(
                     statusCode: status, body: errorBody,
-                    notFoundMeansModel: true, scrubbing: key)
+                    notFoundMeansModel: true, scrubbing: key,
+                    hasFileReference: hasFileReference)
             }
 
             // Server-sent events: one "data: {json}" line per
@@ -288,7 +308,8 @@ final class GeminiClient: @unchecked Sendable {
                         .intValue ?? 500
                     throw Self.mapHTTPError(
                         statusCode: code, body: Data(payload.utf8),
-                        notFoundMeansModel: true, scrubbing: key)
+                        notFoundMeansModel: true, scrubbing: key,
+                        hasFileReference: hasFileReference)
                 }
 
                 // The prompt itself was blocked: there will be
@@ -350,11 +371,12 @@ final class GeminiClient: @unchecked Sendable {
            accumulated.isEmpty {
             throw GeminiError.safetyBlocked
         }
-        // A stream that ends with no text and no finish
-        // reason never actually answered; calling that a
-        // successful empty reply would leave the user
-        // staring at a blank bubble with no explanation.
-        if accumulated.isEmpty, finishReason == nil {
+        // A stream that ends with no text never actually
+        // answered — including an empty "STOP", which Google
+        // does send. Calling that a successful empty reply
+        // would leave a blank bubble with no explanation and
+        // no Retry; interrupted gives both.
+        if accumulated.isEmpty {
             throw GeminiError.interrupted(
                 "Gemini sent an empty reply. Try again.")
         }
@@ -563,6 +585,48 @@ final class GeminiClient: @unchecked Sendable {
         }
     }
 
+    /// Delete an uploaded file from Google before its ~48h
+    /// expiry (chat deleted/cleared). `name` is the Files API
+    /// resource name ("files/<id>"), derived from the URI the
+    /// upload returned. Already-gone (404) counts as deleted:
+    /// the end state is the same. Best-effort by design — the
+    /// caller reports failures but local deletion never waits
+    /// on Google.
+    func deleteFile(apiKey: String, name: String) async throws {
+        let key = try Self.requireKey(apiKey)
+        let allowed = CharacterSet.alphanumerics.union(
+            CharacterSet(charactersIn: "-._/"))
+        guard name.hasPrefix("files/"),
+              name.rangeOfCharacter(from: allowed.inverted) == nil,
+              !name.contains("..")
+        else {
+            throw GeminiError.unsupported(
+                "That uploaded file reference was not recognised.")
+        }
+        let url = try Self.endpoint("/\(name)")
+        let request = Self.makeRequest(
+            url: url, apiKey: key, method: "DELETE", timeout: 30)
+        do {
+            let (data, response) = try await session.data(for: request)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard status == 200 || status == 204 || status == 404
+            else {
+                throw Self.mapHTTPError(
+                    statusCode: status, body: data,
+                    notFoundMeansModel: false, scrubbing: key)
+            }
+        } catch let error as GeminiError {
+            throw error
+        } catch is CancellationError {
+            throw GeminiError.cancelled
+        } catch let error as URLError {
+            throw Self.mapTransport(error, hasPartialText: false)
+        } catch {
+            throw GeminiError.interrupted(
+                "The uploaded file could not be deleted from Google.")
+        }
+    }
+
     private static var fileFailedError: GeminiError {
         .unsupported(
             "Gemini could not process that file. It may be "
@@ -594,6 +658,15 @@ final class GeminiClient: @unchecked Sendable {
         let trimmed = key.trimmingCharacters(
             in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw GeminiError.noKey }
+        // Shape sanity (permissive about format): a paste
+        // mistake is reported as an invalid key here instead
+        // of a confusing server round-trip.
+        guard trimmed.count >= 20,
+              trimmed.allSatisfy({
+                  $0.isLetter || $0.isNumber || $0 == "-"
+                      || $0 == "_" || $0 == "."
+              })
+        else { throw GeminiError.invalidKey }
         return trimmed
     }
 
@@ -665,7 +738,8 @@ final class GeminiClient: @unchecked Sendable {
     /// become a place the key leaks.
     private static func mapHTTPError(statusCode: Int, body: Data,
                                      notFoundMeansModel: Bool,
-                                     scrubbing apiKey: String)
+                                     scrubbing apiKey: String,
+                                     hasFileReference: Bool = false)
         -> GeminiError {
         let object = (try? JSONSerialization.jsonObject(with: body))
             as? [String: Any]
@@ -683,6 +757,13 @@ final class GeminiClient: @unchecked Sendable {
             return .invalidKey
         }
         if statusCode == 404 {
+            // A dead uploaded-file URI also 404s; when the
+            // request referenced one (or Google's message
+            // names a file), that is the honest reading and
+            // the caller re-uploads once.
+            if hasFileReference || haystack.contains("file") {
+                return .expiredFile
+            }
             // A 404 while validating or chatting means the
             // model; during an upload it means something else
             // entirely, and blaming the model would mislead.
@@ -696,6 +777,12 @@ final class GeminiClient: @unchecked Sendable {
             return .tooLarge
         }
         if statusCode == 400 {
+            if haystack.contains("file"),
+               haystack.contains("not found")
+                || haystack.contains("expired")
+                || haystack.contains("not in an active state") {
+                return .expiredFile
+            }
             if haystack.contains("api key")
                 || haystack.contains("api_key") {
                 return .invalidKey

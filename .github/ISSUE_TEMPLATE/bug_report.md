@@ -29,7 +29,11 @@ assignees: ""
 ## Screenshots
 
 <!-- If the problem is visual, attach a screenshot or screen recording.
-     Please do not include private clipboard contents or shelf files. -->
+     Please do not include private clipboard contents, shelf files,
+     Starvii chats, or your Gemini API key (check screenshots of
+     Settings or Starvii especially — a posted key can be used by
+     anyone). If you have posted a key anywhere, delete it in
+     Google AI Studio and create a new one. -->
 
 ## Anything else
 

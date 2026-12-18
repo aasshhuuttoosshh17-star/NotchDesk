@@ -33,6 +33,21 @@ final class SettingsStore: ObservableObject, @unchecked Sendable {
     private let defaults: UserDefaults
     private var loading = true
 
+    /// The exact values the Settings pickers offer. Stored
+    /// values snap to the nearest of these at load, on every
+    /// set, and again on save, so a picker can never be left
+    /// with a selection that matches no option.
+    static let panelWidthOptions = [540, 560, 600]
+    static let pollSecondOptions = [1, 2, 5]
+    static let clipMaxOptions = [50, 200, 500]
+
+    static func snapped(_ value: Int, to options: [Int]) -> Int {
+        // Clamp first: abs() of a hand-edited Int.min traps.
+        let value = min(max(value, -1_000_000), 1_000_000)
+        return options.min(by: { abs($0 - value) < abs($1 - value) })
+            ?? value
+    }
+
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         func bool(_ key: String, _ fallback: Bool) -> Bool {
@@ -46,12 +61,15 @@ final class SettingsStore: ObservableObject, @unchecked Sendable {
         hoverExpand = bool("nd.hoverExpand", true)
         collapseOnOutsideClick = bool("nd.collapseOnOutsideClick", true)
         showOverFullScreen = bool("nd.showOverFullScreen", true)
-        // Clamp every numeric setting at load: a hand-edited or
-        // corrupt defaults value must not balloon the panel,
-        // spin a poll timer, or unbound the clip store. Widths
-        // below 540 clip the Home layout; 600 is the widest
-        // option Settings offers.
-        panelWidth = min(max(int("nd.panelWidth", 560), 540), 600)
+        // Clamp AND snap every picker-backed numeric setting
+        // at load: a hand-edited or corrupt defaults value
+        // must not balloon the panel, spin a poll timer, or
+        // unbound the clip store — and a value between picker
+        // options (550, 3 seconds, 100 texts) left the picker
+        // showing no selection at all. Widths below 540 clip
+        // the Home layout; 600 is the widest option offered.
+        panelWidth = Self.snapped(int("nd.panelWidth", 560),
+                                  to: Self.panelWidthOptions)
         let storedAppearance = defaults.string(forKey: "nd.appearance") ?? "glass"
         appearance = ["glass", "black"].contains(storedAppearance)
             ? storedAppearance : "glass"
@@ -68,18 +86,29 @@ final class SettingsStore: ObservableObject, @unchecked Sendable {
         // A stored empty list is a deliberate choice and is respected.
         if let data = defaults.data(forKey: "nd.launcherApps"),
            let decoded = try? JSONDecoder().decode([LauncherApp].self, from: data) {
-            launcherApps = Array(decoded.prefix(LauncherApp.maxCount))
+            // Dedupe by identity at load (first wins): a
+            // hand-edited or doubly-written list with the same
+            // app twice broke ForEach identity in Settings and
+            // Home, and remove-by-index could take the wrong
+            // row. The add path already refuses duplicates.
+            var seen = Set<String>()
+            launcherApps = Array(decoded
+                .filter { seen.insert($0.id).inserted }
+                .prefix(LauncherApp.maxCount))
         } else {
             launcherApps = LauncherApp.defaults
         }
-        spotifyPollSeconds = min(max(int("nd.spotifyPollSeconds", 1), 1), 5)
+        spotifyPollSeconds = Self.snapped(int("nd.spotifyPollSeconds", 1),
+                                          to: Self.pollSecondOptions)
         keepLastSong = bool("nd.keepLastSong", true)
         let storedClipClickAction = defaults.string(forKey: "nd.clipClickAction") ?? "copy"
         clipClickAction = ["copy", "paste"].contains(storedClipClickAction)
             ? storedClipClickAction : "copy"
-        clipMaxItems = min(max(int("nd.clipMaxItems", 200), 1), 500)
+        clipMaxItems = Self.snapped(int("nd.clipMaxItems", 200),
+                                    to: Self.clipMaxOptions)
         collapseAfterCopy = bool("nd.collapseAfterCopy", false)
-        statsRefreshSeconds = min(max(int("nd.statsRefreshSeconds", 1), 1), 5)
+        statsRefreshSeconds = Self.snapped(int("nd.statsRefreshSeconds", 1),
+                                           to: Self.pollSecondOptions)
         showPerCore = bool("nd.showPerCore", true)
         // Validate against the known models: a hand-edited or
         // stale raw value (a model Google retired, an older
@@ -162,42 +191,106 @@ final class SettingsStore: ObservableObject, @unchecked Sendable {
     /// Panel joins every Space and floats over full-screen apps.
     @Published var showOverFullScreen: Bool { didSet { save() } }
     /// Expanded panel width in points (540 / 560 / 600).
-    @Published var panelWidth: Int { didSet { save() } }
+    @Published var panelWidth: Int {
+        didSet {
+            panelWidth = Self.snapped(panelWidth,
+                                      to: Self.panelWidthOptions)
+            save()
+        }
+    }
     /// "glass" (dark Liquid Glass) or "black" (solid black).
-    @Published var appearance: String { didSet { save() } }
+    @Published var appearance: String {
+        didSet {
+            if !["glass", "black"].contains(appearance) {
+                appearance = "glass"
+            }
+            save()
+        }
+    }
     @Published var reduceMotion: Bool { didSet { save() } }
 
     // Clock
     /// "auto" (locale), "12", or "24".
-    @Published var clockFormat: String { didSet { save() } }
+    @Published var clockFormat: String {
+        didSet {
+            if !["auto", "12", "24"].contains(clockFormat) {
+                clockFormat = "auto"
+            }
+            save()
+        }
+    }
     @Published var showDate: Bool { didSet { save() } }
 
     // Home extras
     @Published var showWeather: Bool { didSet { save() } }
     @Published var showLyrics: Bool { didSet { save() } }
     @Published var showLauncher: Bool { didSet { save() } }
-    @Published var launcherApps: [LauncherApp] { didSet { save() } }
+    @Published var launcherApps: [LauncherApp] {
+        didSet {
+            // Same dedupe + cap as load, on every set, so no
+            // caller can put the list into a state Settings
+            // and Home cannot render by identity.
+            var seen = Set<String>()
+            launcherApps = Array(launcherApps
+                .filter { seen.insert($0.id).inserted }
+                .prefix(LauncherApp.maxCount))
+            save()
+        }
+    }
 
     // Spotify
     @Published var showArtwork: Bool { didSet { save() } }
-    @Published var spotifyPollSeconds: Int { didSet { save() } }
+    @Published var spotifyPollSeconds: Int {
+        didSet {
+            spotifyPollSeconds = Self.snapped(
+                spotifyPollSeconds, to: Self.pollSecondOptions)
+            save()
+        }
+    }
     /// Keep the last song on screen after Spotify quits.
     @Published var keepLastSong: Bool { didSet { save() } }
 
     // Saved clips
     /// "copy" or "paste".
-    @Published var clipClickAction: String { didSet { save() } }
-    @Published var clipMaxItems: Int { didSet { save() } }
+    @Published var clipClickAction: String {
+        didSet {
+            if !["copy", "paste"].contains(clipClickAction) {
+                clipClickAction = "copy"
+            }
+            save()
+        }
+    }
+    @Published var clipMaxItems: Int {
+        didSet {
+            clipMaxItems = Self.snapped(clipMaxItems,
+                                        to: Self.clipMaxOptions)
+            save()
+        }
+    }
     @Published var collapseAfterCopy: Bool { didSet { save() } }
 
     // Stats
-    @Published var statsRefreshSeconds: Int { didSet { save() } }
+    @Published var statsRefreshSeconds: Int {
+        didSet {
+            statsRefreshSeconds = Self.snapped(
+                statsRefreshSeconds, to: Self.pollSecondOptions)
+            save()
+        }
+    }
     @Published var showPerCore: Bool { didSet { save() } }
 
     // Starvii (the API key is NOT here — Keychain only)
     /// Gemini model raw value; validated against GeminiModel
     /// at load, so it always names a known model.
-    @Published var starviiModel: String { didSet { save() } }
+    @Published var starviiModel: String {
+        didSet {
+            if !GeminiModel.allCases.map(\.rawValue)
+                .contains(starviiModel) {
+                starviiModel = GeminiModel.default.rawValue
+            }
+            save()
+        }
+    }
     /// True once the user has seen and accepted the Starvii
     /// privacy warning (chats go to Google; free-tier use).
     @Published var starviiPrivacyAcknowledged: Bool { didSet { save() } }
@@ -219,7 +312,8 @@ final class SettingsStore: ObservableObject, @unchecked Sendable {
         d.set(hoverExpand, forKey: "nd.hoverExpand")
         d.set(collapseOnOutsideClick, forKey: "nd.collapseOnOutsideClick")
         d.set(showOverFullScreen, forKey: "nd.showOverFullScreen")
-        d.set(panelWidth, forKey: "nd.panelWidth")
+        d.set(Self.snapped(panelWidth, to: Self.panelWidthOptions),
+              forKey: "nd.panelWidth")
         d.set(appearance, forKey: "nd.appearance")
         d.set(reduceMotion, forKey: "nd.reduceMotion")
         d.set(clockFormat, forKey: "nd.clockFormat")
@@ -231,12 +325,17 @@ final class SettingsStore: ObservableObject, @unchecked Sendable {
         if let data = try? JSONEncoder().encode(launcherApps) {
             d.set(data, forKey: "nd.launcherApps")
         }
-        d.set(spotifyPollSeconds, forKey: "nd.spotifyPollSeconds")
+        d.set(Self.snapped(spotifyPollSeconds,
+                           to: Self.pollSecondOptions),
+              forKey: "nd.spotifyPollSeconds")
         d.set(keepLastSong, forKey: "nd.keepLastSong")
         d.set(clipClickAction, forKey: "nd.clipClickAction")
-        d.set(clipMaxItems, forKey: "nd.clipMaxItems")
+        d.set(Self.snapped(clipMaxItems, to: Self.clipMaxOptions),
+              forKey: "nd.clipMaxItems")
         d.set(collapseAfterCopy, forKey: "nd.collapseAfterCopy")
-        d.set(statsRefreshSeconds, forKey: "nd.statsRefreshSeconds")
+        d.set(Self.snapped(statsRefreshSeconds,
+                           to: Self.pollSecondOptions),
+              forKey: "nd.statsRefreshSeconds")
         d.set(showPerCore, forKey: "nd.showPerCore")
         d.set(starviiModel, forKey: "nd.starviiModel")
         d.set(starviiPrivacyAcknowledged, forKey: "nd.starviiPrivacyAcknowledged")

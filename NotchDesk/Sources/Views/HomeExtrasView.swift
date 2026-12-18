@@ -33,10 +33,15 @@ struct WeatherLineView: View {
                 Text("Weather…")
                     .font(.system(size: 11.5))
                     .foregroundStyle(DesignTokens.tertiaryText)
-            case .unavailable:
-                Text("Weather unavailable")
+            case .unavailable(let reason):
+                // The actual reason ("Location off",
+                // "Location unavailable", ...), not a
+                // generic shrug for every failure.
+                Text(reason)
                     .font(.system(size: 11.5))
                     .foregroundStyle(DesignTokens.tertiaryText)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
             case .idle:
                 Color.clear.frame(height: 15)
             }
@@ -53,13 +58,27 @@ struct WeatherLineView: View {
 /// exist are skipped rather than shown as dead icons.
 struct FavouriteAppsView: View {
     @ObservedObject var settings: SettingsStore
+    @State private var openFailure: String?
+    @State private var openFailureClearWork: DispatchWorkItem?
 
     var body: some View {
         let apps = settings.launcherApps.filter { $0.resolvedURL != nil }
         HStack(spacing: spacing(for: apps.count)) {
             ForEach(apps) { app in
                 Button {
-                    app.open()
+                    app.open { success in
+                        guard !success else { return }
+                        // Surfaced, not swallowed: a dead icon
+                        // click must say why nothing happened.
+                        openFailure = "Couldn't open \(app.name)"
+                        openFailureClearWork?.cancel()
+                        let work = DispatchWorkItem {
+                            openFailure = nil
+                        }
+                        openFailureClearWork = work
+                        DispatchQueue.main.asyncAfter(
+                            deadline: .now() + 3, execute: work)
+                    }
                 } label: {
                     Image(nsImage: app.icon)
                         .resizable()
@@ -70,6 +89,19 @@ struct FavouriteAppsView: View {
                 }
                 .buttonStyle(.plain)
                 .help(app.name)
+            }
+        }
+        // Overlay, not layout: Home's height is fixed and
+        // must not jump when a failure appears/clears.
+        .overlay(alignment: .bottom) {
+            if let openFailure {
+                Text(openFailure)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.orange)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .offset(y: 16)
+                    .allowsHitTesting(false)
             }
         }
     }
@@ -99,38 +131,77 @@ struct FavouriteAppsView: View {
 }
 
 extension LauncherApp {
+    /// A real .app bundle directory on disk — not a file,
+    /// folder or stale path that merely exists.
+    private static func verifiedAppURL(_ url: URL) -> URL? {
+        guard url.pathExtension.lowercased() == "app" else { return nil }
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(
+                  atPath: url.path, isDirectory: &isDirectory),
+              isDirectory.boolValue else { return nil }
+        return url
+    }
+
     /// Bundle ID first (survives the app moving), stored path as
-    /// fallback. Nil when the app is gone.
+    /// fallback. Nil when the app is gone or what is there is
+    /// not an .app bundle.
     var resolvedURL: URL? {
         if !bundleID.isEmpty,
            let url = NSWorkspace.shared
-               .urlForApplication(withBundleIdentifier: bundleID) {
-            return url
+               .urlForApplication(withBundleIdentifier: bundleID),
+           let verified = Self.verifiedAppURL(url) {
+            return verified
         }
-        return FileManager.default.fileExists(atPath: path)
-            ? URL(fileURLWithPath: path) : nil
+        return Self.verifiedAppURL(URL(fileURLWithPath: path))
     }
 
     // Icons resolved once and cached: urlForApplication +
     // icon(forFile:) on every body render was repeated
     // LaunchServices work (Home and Settings both draw these).
+    // Keyed by identity AND resolved path, and a miss is
+    // never cached: an app installed (or moved) after a miss
+    // shows its real icon on the next render instead of the
+    // generic placeholder forever.
     nonisolated(unsafe) private static var iconCache: [String: NSImage] = [:]
 
     var icon: NSImage {
-        if let cached = Self.iconCache[id] { return cached }
-        let image: NSImage
-        if let url = resolvedURL {
-            image = NSWorkspace.shared.icon(forFile: url.path)
-        } else {
-            image = NSWorkspace.shared.icon(for: .application)
+        guard let url = resolvedURL else {
+            return NSWorkspace.shared.icon(for: .application)
         }
-        Self.iconCache[id] = image
+        let key = "\(id)|\(url.path)"
+        if let cached = Self.iconCache[key] { return cached }
+        let image = NSWorkspace.shared.icon(forFile: url.path)
+        if Self.iconCache.count >= 32 { Self.iconCache.removeAll() }
+        Self.iconCache[key] = image
         return image
     }
 
-    func open() {
-        guard let url = resolvedURL else { return }
-        NSWorkspace.shared.openApplication(at: url, configuration: .init())
+    /// Result closure handed across the open-application
+    /// completion hop. Boxed @unchecked Sendable (same pattern
+    /// as ClipboardService.CompletionBox): the closure is only
+    /// ever invoked on the main queue, or synchronously on the
+    /// caller's (main) thread, so it never actually leaves the
+    /// main region it was created in — Swift 6 region isolation
+    /// just cannot see that through NSWorkspace's completion.
+    private final class OpenResultBox: @unchecked Sendable {
+        let onResult: ((Bool) -> Void)?
+        init(_ onResult: ((Bool) -> Void)?) {
+            self.onResult = onResult
+        }
+        func call(_ opened: Bool) { onResult?(opened) }
+    }
+
+    func open(onResult: ((Bool) -> Void)? = nil) {
+        let result = OpenResultBox(onResult)
+        guard let url = resolvedURL else {
+            result.call(false)
+            return
+        }
+        NSWorkspace.shared.openApplication(
+            at: url, configuration: .init()) { _, error in
+            let opened = error == nil
+            DispatchQueue.main.async { result.call(opened) }
+        }
     }
 }
 
@@ -169,7 +240,7 @@ struct LyricsView: View {
             case .unavailable:
                 message("Lyrics unavailable right now")
             case .idle:
-                message(media.track == nil ? "Play something on Spotify" : "Finding lyrics…")
+                message(idleMessage)
             }
         }
         .frame(maxWidth: .infinity)
@@ -196,6 +267,25 @@ struct LyricsView: View {
             updateCurrentIndex(position: position)
         }
         .onAppear { updateCurrentIndex(position: position) }
+    }
+
+    /// Idle must say the true thing: no track, no Spotify,
+    /// no permission and an unknown placeholder are not
+    /// "Finding lyrics…".
+    private var idleMessage: String {
+        if let track = media.track {
+            return track.title == "Unknown track"
+                ? "No lyrics for this song"
+                : "Finding lyrics…"
+        }
+        switch media.status {
+        case .notInstalled:
+            return "Spotify isn't installed"
+        case .permissionDenied:
+            return "Allow Spotify access to see lyrics"
+        case .unavailable, .hasTrack, .notRunning:
+            return "Play something on Spotify"
+        }
     }
 
     private var position: Double {

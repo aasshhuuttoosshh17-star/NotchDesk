@@ -61,13 +61,15 @@ new, higher version (bad 1.1 build 2 → rollback 1.1.1 build 3
 containing 1.0's code), say so in the release notes, and never
 delete old release files or appcast items from the host until the
 next release is proven good. Updates replace only the `.app` bundle;
-settings, saved clipboard text and shelf files live outside it and
-survive.
+settings, saved clipboard text, shelf files, Starvii chats and
+attachments, and the saved last Spotify track live outside it and
+survive, and the Gemini API key stays in the Keychain.
 
 ## Before the first real release
 
 Test the whole loop with a throwaway keypair and a local test feed
 (never the real appcast URL): a signed newer build is offered and
-installs, local data survives, an unsigned item is never offered, a
-broken feed URL fails with plain-language copy in Settings, and no
-Sparkle prompt or feed-URL warning appears on second launch.
+installs, local data survives (settings, clipboard, shelf, Starvii
+chats, last track, Keychain key), an unsigned item is never offered,
+a broken feed URL fails with plain-language copy in Settings, and
+no Sparkle prompt or feed-URL warning appears on second launch.

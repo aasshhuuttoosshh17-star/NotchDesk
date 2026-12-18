@@ -26,8 +26,8 @@ final class MenuBarShell: NSObject, @unchecked Sendable {
     /// ("Show / Hide NotchDesk" below).
     private func setupStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        // Template image: renders correctly in light/dark and with the
-        // System accent (rule 26).
+        // Template image: renders correctly in light/dark and
+        // with the system accent colour.
         if let button = item.button {
             button.image = NSImage(systemSymbolName: "capsule", accessibilityDescription: "NotchDesk")
             button.toolTip = "NotchDesk — your Mac, one glance away"

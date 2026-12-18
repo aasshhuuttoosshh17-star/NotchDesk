@@ -260,6 +260,7 @@ final class FileShelfService: ObservableObject, @unchecked Sendable {
             var added: [Item] = []
             var failed = 0
             var spaceFailures = 0
+            var folderFailures = 0
             // Free-space sanity: refuse copies that cannot fit
             // instead of filling the disk and failing halfway.
             // Unknown capacity → proceed; copy errors still
@@ -284,12 +285,25 @@ final class FileShelfService: ObservableObject, @unchecked Sendable {
                 if self.currentGeneration() != startGeneration { break }
                 var isDirectory: ObjCBool = false
                 guard FileManager.default.fileExists(
-                    atPath: source.path, isDirectory: &isDirectory),
-                    !isDirectory.boolValue else {
+                    atPath: source.path, isDirectory: &isDirectory)
+                else {
                     failed += 1
                     continue
                 }
-                let sourceSize = Self.fileSize(at: source) ?? 0
+                // Folders are refused with their own reason in
+                // the summary, not folded into a generic
+                // "couldn't be added" the user can't act on.
+                guard !isDirectory.boolValue else {
+                    failed += 1
+                    folderFailures += 1
+                    continue
+                }
+                // Reserve by allocated size, not logical size:
+                // a sparse/compressed source can occupy more
+                // blocks than its byte count suggests, and the
+                // copy pays the allocated cost.
+                let sourceSize = Self.allocatedSize(at: source)
+                    ?? Self.fileSize(at: source) ?? 0
                 guard reserve(sourceSize) else {
                     failed += 1
                     spaceFailures += 1
@@ -378,6 +392,7 @@ final class FileShelfService: ObservableObject, @unchecked Sendable {
             let addedItems = added
             let failedCount = failed + preFailed
             let spaceCount = spaceFailures
+            let folderCount = folderFailures
             DispatchQueue.main.async {
                 var result = AddResult(added: 0, failed: failedCount,
                                        cancelled: 0,
@@ -400,7 +415,8 @@ final class FileShelfService: ObservableObject, @unchecked Sendable {
                     } else if failedCount > 0 {
                         self.setMessage(Self.failureMessage(
                             added: 0, failed: failedCount,
-                            spaceFailures: spaceCount))
+                            spaceFailures: spaceCount,
+                            folderFailures: folderCount))
                     }
                     completion.call(result)
                     return
@@ -416,7 +432,8 @@ final class FileShelfService: ObservableObject, @unchecked Sendable {
                 } else if failedCount > 0 {
                     self.setMessage(Self.failureMessage(
                         added: result.added, failed: failedCount,
-                        spaceFailures: spaceCount))
+                        spaceFailures: spaceCount,
+                        folderFailures: folderCount))
                 } else {
                     self.setMessage(nil)
                 }
@@ -429,10 +446,14 @@ final class FileShelfService: ObservableObject, @unchecked Sendable {
     }
 
     private static func failureMessage(added: Int, failed: Int,
-                                       spaceFailures: Int) -> String {
+                                       spaceFailures: Int,
+                                       folderFailures: Int = 0) -> String {
         var text = added > 0
             ? "Added \(added) · \(failed) couldn't be added."
             : "\(failed) item\(failed == 1 ? "" : "s") couldn't be added."
+        if folderFailures > 0 {
+            text += " Folders can't be added to the Shelf — add the files inside instead."
+        }
         if spaceFailures > 0 {
             text += " Not enough free space."
         }
@@ -444,11 +465,34 @@ final class FileShelfService: ObservableObject, @unchecked Sendable {
         return (attrs?[.size] as? NSNumber)?.int64Value
     }
 
+    /// On-disk allocated size (blocks actually occupied),
+    /// falling back to logical size. Used only for the
+    /// free-space reservation; the row still shows logical
+    /// size, which is what the user recognises.
+    private static func allocatedSize(at url: URL) -> Int64? {
+        let values = try? url.resourceValues(forKeys: [
+            .totalFileAllocatedSizeKey, .fileAllocatedSizeKey])
+        if let total = values?.totalFileAllocatedSize {
+            return Int64(total)
+        }
+        if let allocated = values?.fileAllocatedSize {
+            return Int64(allocated)
+        }
+        return nil
+    }
+
     private static func availableCapacity(at folder: URL) -> Int64? {
+        // Non-purgeable capacity: volumeAvailableCapacity
+        // excludes space that is only free if macOS purges
+        // caches/snapshots, unlike
+        // volumeAvailableCapacityForImportantUsage, which
+        // counts purgeable space the copy may not actually
+        // get. Refusing a copy that would only fit by purging
+        // is the honest side to err on.
         if let values = try? folder.resourceValues(
-            forKeys: [.volumeAvailableCapacityForImportantUsageKey]),
-           let capacity = values.volumeAvailableCapacityForImportantUsage {
-            return capacity
+            forKeys: [.volumeAvailableCapacityKey]),
+           let capacity = values.volumeAvailableCapacity {
+            return Int64(capacity)
         }
         let attrs = try? FileManager.default.attributesOfFileSystem(
             forPath: folder.path)
@@ -485,37 +529,110 @@ final class FileShelfService: ObservableObject, @unchecked Sendable {
         }
     }
 
-    func clearAll() {
-        // In-flight adds/thumbnails from before the clear must
-        // not resurrect anything.
+    /// Clear the Shelf, synchronously and verified. The copy
+    /// queue is drained first (after bumping the generation,
+    /// so an in-flight add stops at its next file and its
+    /// completion discards rather than resurrects), then the
+    /// copies are deleted on this thread and the result
+    /// checked — the old version deleted on the work queue
+    /// and reported failures whenever they happened to land,
+    /// so "cleared" was claimed before anything was gone.
+    /// Returns plain-language failures; empty means verified.
+    ///
+    /// `includeQuarantined` is the delete-all-data path: it
+    /// also deletes the Orphaned-* folders, quarantined
+    /// shelf.json.corrupt-* copies and stale .partial-*
+    /// files, i.e. every entry in the Shelf folder. A plain
+    /// Clear shelf leaves those alone — orphaned files were
+    /// promised "nothing was deleted" when they were moved
+    /// aside, and only delete-everything may break that.
+    @discardableResult
+    func clearAll(includeQuarantined: Bool = false) -> [String] {
         bumpGeneration()
+        // Drain: queued copies/removals/thumbnails finish (or
+        // bail on the generation bump) before anything is
+        // deleted, so nothing lands afterwards and resurrects
+        // a cleared item. Completions hop to main async, and
+        // clearAll runs on main, so this cannot deadlock.
+        workQueue.sync {}
         let urls = items.compactMap { validatedURL(for: $0) }
         let hadInvalid = urls.count != items.count
         items = []
         thumbnailCache.removeAllObjects()
         thumbnailLoading = []
         thumbnailVersion += 1
-        let saved = save()
-        if saved, hadInvalid {
+        var failures: [String] = []
+        var targets = urls
+        if includeQuarantined {
+            let entries = (try? FileManager.default
+                .contentsOfDirectory(at: folder,
+                                     includingPropertiesForKeys: nil))
+                ?? []
+            // Every entry: listed copies, Orphaned-* folders,
+            // shelf.json + its quarantined copies, .partial-*
+            // leftovers, .DS_Store. Metadata is rewritten
+            // empty below.
+            targets = entries
+        }
+        for url in targets {
+            do {
+                try FileManager.default.removeItem(at: url)
+            } catch {
+                if FileManager.default.fileExists(atPath: url.path) {
+                    failures.append("Shelf file \(url.lastPathComponent) couldn't be deleted (\(error.localizedDescription)).")
+                }
+            }
+        }
+        if includeQuarantined {
+            // Verified empty, not assumed.
+            let remaining = (try? FileManager.default
+                .contentsOfDirectory(at: folder,
+                                     includingPropertiesForKeys: nil))
+                ?? []
+            if !remaining.isEmpty, failures.isEmpty {
+                failures.append("Some Shelf files are still on disk after deletion.")
+            }
+            if failures.isEmpty {
+                // The unreadable shelf.json the persistence
+                // block was protecting is gone at the user's
+                // explicit request; saving may resume and the
+                // stale load warning goes with it.
+                persistenceBlocked = false
+                loadError = nil
+            }
+        }
+        // Recreate + write the empty list. On the plain path
+        // a metadata failure is reported here instead of
+        // leaving cleared items to resurrect on restart.
+        let saved = save(reporting: false)
+        if !saved {
+            failures.append(persistenceBlocked
+                ? "The shelf list couldn't be saved — the unreadable shelf.json was left untouched, so cleared items may reappear after a restart."
+                : "The empty shelf list couldn't be saved — cleared items may reappear after a restart.")
+        }
+        if let first = failures.first {
+            setMessage(first)
+        } else if hadInvalid, !includeQuarantined {
             setMessage("Shelf cleared — entries with invalid stored names were dropped without touching any file.")
         }
-        workQueue.async { [weak self] in
-            var failures = 0
-            for url in urls {
-                do {
-                    try FileManager.default.removeItem(at: url)
-                } catch {
-                    if FileManager.default.fileExists(atPath: url.path) {
-                        failures += 1
-                    }
-                }
-            }
-            if failures > 0 {
-                DispatchQueue.main.async {
-                    self?.setMessage("Shelf cleared, but \(failures) cop\(failures == 1 ? "y" : "ies") couldn't be deleted — they'll be moved to an Orphaned folder next launch.")
-                }
-            }
+        return failures
+    }
+
+    /// After the AppState delete-all sweep removes the whole
+    /// NotchDesk folder, recreate the Shelf folder and its
+    /// empty list so the next drop does not fail into a
+    /// missing directory.
+    @discardableResult
+    func restoreEmptyStorage() -> [String] {
+        do {
+            try FileManager.default.createDirectory(
+                at: folder, withIntermediateDirectories: true)
+        } catch {
+            return ["The Shelf folder couldn't be recreated (\(error.localizedDescription)); adding files may fail until NotchDesk is restarted."]
         }
+        return save(reporting: false)
+            ? []
+            : ["The empty shelf list couldn't be written after deletion."]
     }
 
     func open(_ item: Item) {

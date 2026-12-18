@@ -36,8 +36,8 @@ import Sparkle
 /// Threading: NOT @MainActor-isolated, like every other service
 /// (AppState.init constructs it). Every @Published
 /// mutation goes through `publish(_:)`, which hops to the main
-/// thread (the NotificationService pattern, async, never
-/// sync, so a future background producer cannot deadlock it).
+/// thread (async, never sync, so a future background
+/// producer cannot deadlock it).
 enum UpdateConfig {
     /// The placeholder feed URL shipped in Info.plist. It is a
     /// marker, not a feed: replace it with the real
@@ -156,18 +156,32 @@ struct AvailableUpdate: Equatable, Sendable {
     var isDelta: Bool
     var releaseNotesURL: URL?
 
+    /// Release-notes links come from the feed (or Sparkle's
+    /// parse of it), i.e. from the network: only https with a
+    /// host may reach the Settings "What's new" link. An
+    /// http, file or custom-scheme link in a compromised or
+    /// broken feed must never become a clickable URL in the
+    /// app. Filtered here, at construction, so every path
+    /// that builds an AvailableUpdate is covered.
+    static func httpsOnly(_ url: URL?) -> URL? {
+        guard let url, url.scheme?.lowercased() == "https",
+              let host = url.host, !host.isEmpty else { return nil }
+        return url
+    }
+
     init(item: Appcast.Item, preferredLanguages: [String]) {
         self.version = item.version
         self.build = item.build
         self.isDelta = item.isDelta
-        self.releaseNotesURL = item.releaseNotesLink(preferredLanguages: preferredLanguages)
+        self.releaseNotesURL = Self.httpsOnly(
+            item.releaseNotesLink(preferredLanguages: preferredLanguages))
     }
 
     init(version: Appcast.Version, build: String, isDelta: Bool = false, releaseNotesURL: URL? = nil) {
         self.version = version
         self.build = build
         self.isDelta = isDelta
-        self.releaseNotesURL = releaseNotesURL
+        self.releaseNotesURL = Self.httpsOnly(releaseNotesURL)
     }
 }
 
@@ -196,7 +210,7 @@ enum UpdateState: Equatable {
 }
 
 /// The Sparkle side of updates, behind a protocol so tests can
-/// inject a fake (the CalendarStore pattern). The backend owns
+/// inject a fake in tests. The backend owns
 /// the download/install UI; the service owns the decision and
 /// the state. A nil backend means "Sparkle is not linked" — the
 /// service still reports its own decision honestly, and Install
@@ -254,6 +268,16 @@ final class URLSessionFeedFetcher: UpdateFeedFetcher, @unchecked Sendable {
     static let maximumFeedBytes = 2 * 1024 * 1024
 
     func fetchFeed(from url: URL) async throws -> Data {
+        // https only, at both ends: the configured feed URL
+        // is already required to be https, and the FINAL URL
+        // after any redirects is checked too, so a redirect
+        // downgrade to plain http (or off to a hostless URL)
+        // is rejected instead of parsing update metadata
+        // fetched in the clear.
+        guard url.scheme?.lowercased() == "https",
+              let host = url.host, !host.isEmpty else {
+            throw URLError(.unsupportedURL)
+        }
         var request = URLRequest(url: url)
         // A hung feed must not leave Settings on "Checking…"
         // forever; 15s is generous for a small XML file.
@@ -261,6 +285,11 @@ final class URLSessionFeedFetcher: UpdateFeedFetcher, @unchecked Sendable {
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw URLError(.badServerResponse)
+        }
+        guard let finalURL = http.url,
+              finalURL.scheme?.lowercased() == "https",
+              let finalHost = finalURL.host, !finalHost.isEmpty else {
+            throw URLError(.unsupportedURL)
         }
         if http.expectedContentLength > Int64(Self.maximumFeedBytes)
             || data.count > Self.maximumFeedBytes {
@@ -277,7 +306,7 @@ final class URLSessionFeedFetcher: UpdateFeedFetcher, @unchecked Sendable {
 /// are all NS_SWIFT_UI_ACTOR / @MainActor in Sparkle 2), so this
 /// backend has no choice. A non-isolated class conforming to
 /// SPUUpdaterDelegate and calling the controller's initialiser is
-/// A Swift 6 compile error — the/ class. The service
+/// a Swift 6 compile error. The service
 /// itself stays non-@MainActor (AppState.init constructs it) and
 /// creates this backend only from a @MainActor context — see
 /// updateService.attachSparkleBackendIfNeeded. The delegate
@@ -431,8 +460,9 @@ final class URLSessionFeedFetcher: UpdateFeedFetcher, @unchecked Sendable {
 /// sparkle's update window, which is the only installer.
 /// What it never does: download or install anything itself,
 /// or touch any local data. An update replaces the.app
-/// bundle; user data lives in UserDefaults and SQLite, which
-/// Sparkle does not touch — so an update can never lose data.
+/// bundle; user data lives in UserDefaults and Application
+/// Support files, which Sparkle does not touch — so an
+/// update can never lose data.
 /// @unchecked Sendable: @Published state is written on the
 /// main queue; background callbacks hop there before
 /// touching state (the discipline every service follows).
@@ -784,7 +814,7 @@ final class UpdateService: ObservableObject, @unchecked Sendable {
     var stateText: String {
         switch state {
         case .notConfigured:
-            return "Updates aren’t set up yet — the update feed and signing key are added at launch."
+            return "Updates aren’t set up yet — the update feed and signing key will be added in a future release."
         case .idle:
             // Idle also happens at launch, when lastCheckAt is
             // carried over from a previous run — "not checked

@@ -33,5 +33,7 @@ background / notch / pill as separate layers — so the system
 glass, dark/tinted variants and specular highlights are
 first-class, then replace the PNGs (or adopt the `.icon` file).
 Check at 16pt, in dark mode, and tinted before release. The
-menu-bar glyph is separate: SF Symbol, 16–18pt, system accent —
-see MenuBarShell.
+menu-bar glyph is separate: the `capsule` SF Symbol as a template
+image in a square-length status item, with no explicit point size
+set — macOS sizes and tints it (light/dark, system accent). See
+MenuBarShell.

@@ -17,8 +17,9 @@ final class SavedClipsService: ObservableObject, @unchecked Sendable {
         var createdAt: Date
         var sourceApp: String
 
-        /// Bounded-prefix rendering: a clip can be arbitrarily
-        /// long (no length limit on save), so the row title must
+        /// Bounded-prefix rendering: a clip can be long (the
+        /// save ceiling is generous, see `maxClipBytes`), so
+        /// the row title must
         /// never split/scan the whole text on every render.
         var displayTitle: String {
             if !title.isEmpty { return String(title.prefix(200)) }
@@ -58,8 +59,22 @@ final class SavedClipsService: ObservableObject, @unchecked Sendable {
         func call(_ pasted: Bool) { completion?(pasted) }
     }
 
+    /// Generous per-clip ceiling. The editor is for text the
+    /// user deliberately saves, not documents: without any
+    /// bound one paste could make every save re-encode tens
+    /// of MB on the main thread and bloat the store forever.
+    /// 1 MiB of UTF-8 is roughly 175,000 words — far past any
+    /// snippet — and the copy in Settings/Clips says so
+    /// instead of claiming "no limit".
+    static let maxClipBytes = 1_048_576
+    /// Whole-file load cap: 500 clips at the ceiling would be
+    /// ~512 MiB of JSON, which must never be decoded whole on
+    /// launch. A file past this is quarantined like a corrupt
+    /// one (moved aside, never deleted or overwritten).
+    static let maxStoreBytes = 64 * 1_048_576
+
     enum SaveResult: Equatable {
-        case saved, alreadySaved, empty
+        case saved, alreadySaved, empty, tooLarge
         /// Kept in memory, but writing to disk failed; the
         /// failure is in `lastMessage`, never masked as "Saved."
         case failed
@@ -78,6 +93,7 @@ final class SavedClipsService: ObservableObject, @unchecked Sendable {
     @Published var editorDraft = ""
     @Published var editorOpen = false
 
+    private let directory: URL
     private let fileURL: URL
     /// Cached on load/persist so Settings never re-reads the
     /// whole clips file just to render its size.
@@ -91,14 +107,36 @@ final class SavedClipsService: ObservableObject, @unchecked Sendable {
 
     /// Clamped ≥ 1 wherever it is set (Settings, tests, future
     /// callers) and again where it is consumed in `trim()`.
+    /// Lowering the cap trims immediately (oldest unpinned
+    /// first; pinned are exempt — Settings discloses that):
+    /// the old code only trimmed on the next add, so lowering
+    /// "Keep at most" left the store over the cap the user had
+    /// just chosen, indefinitely if they never saved again.
+    /// The initial value's didSet does not run during init, so
+    /// launch never trims before Settings is applied.
     var maxItems = 200 {
-        didSet { if maxItems < 1 { maxItems = 1 } }
+        didSet {
+            if maxItems < 1 { maxItems = 1 }
+            guard maxItems < oldValue else { return }
+            let before = clips.count
+            trim()
+            if clips.count != before {
+                persist()
+            }
+        }
     }
 
     init(directory: URL? = nil) {
-        let base = directory ?? FileManager.default
-            .urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        // No force-unwrap: if Application Support cannot be
+        // resolved, fall back to ~/Library/Application Support
+        // (the Shelf/Starvii pattern) instead of crashing.
+        let base = directory ?? (FileManager.default
+            .urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Library/Application Support",
+                                        isDirectory: true))
             .appendingPathComponent("NotchDesk", isDirectory: true)
+        self.directory = base
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         fileURL = base.appendingPathComponent("saved-clips.json")
         load()
@@ -126,10 +164,17 @@ final class SavedClipsService: ObservableObject, @unchecked Sendable {
 
     @discardableResult
     func add(text: String, title: String = "", sourceApp: String = "") -> SaveResult {
-        // No length limit; only surrounding whitespace is trimmed,
-        // so dedupe and display compare the real content.
+        // Only surrounding whitespace is trimmed, so dedupe and
+        // display compare the real content. The one bound is
+        // the generous byte ceiling above, refused honestly
+        // (editor stays open, draft intact) rather than
+        // silently truncated.
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return .empty }
+        guard text.utf8.count <= Self.maxClipBytes else {
+            setMessage("That text is too large to save here (over 1 MB). Split it into smaller pieces.")
+            return .tooLarge
+        }
         if let existing = clips.firstIndex(where: { $0.text == text }) {
             // Dedupe: move to top instead of creating a copy.
             var clip = clips.remove(at: existing)
@@ -163,6 +208,11 @@ final class SavedClipsService: ObservableObject, @unchecked Sendable {
 
     @discardableResult
     func copy(_ clip: Clip) -> Bool {
+        // A plain copy supersedes any paste still retrying:
+        // without this bump, a pending paste's ⌘V could land
+        // after the user copied something else and paste the
+        // newer clipboard contents into the previous app.
+        pasteGeneration += 1
         let pb = NSPasteboard.general
         pb.clearContents()
         guard pb.setString(clip.text, forType: .string) else {
@@ -171,6 +221,12 @@ final class SavedClipsService: ObservableObject, @unchecked Sendable {
         }
         setMessage("Copied.")
         return true
+    }
+
+    /// Delete-all / supersede: any paste still waiting for its
+    /// target app to come frontmost must never post its ⌘V.
+    func cancelPendingPaste() {
+        pasteGeneration += 1
     }
 
     /// Copy, then paste into the previous app ONLY after it is
@@ -187,12 +243,19 @@ final class SavedClipsService: ObservableObject, @unchecked Sendable {
     func paste(_ clip: Clip, previousApp: NSRunningApplication?,
                completion: ((Bool) -> Void)? = nil) -> Bool {
         let completion = CompletionBox(completion)
-        pasteGeneration += 1
-        let generation = pasteGeneration
         guard copy(clip) else {
             completion.call(false)
             return false
         }
+        // copy() bumped the generation (superseding any older
+        // pending paste); this paste owns the new value. The
+        // pasteboard change count is captured with it: if
+        // anything — the user, another app — writes the
+        // clipboard while we wait for the target to come
+        // frontmost, the ⌘V would paste that newer content,
+        // so the retry loop verifies the count before posting.
+        let generation = pasteGeneration
+        let changeCount = NSPasteboard.general.changeCount
         guard AXIsProcessTrusted() else {
             setMessage("Copied. Allow Accessibility in System Settings to paste automatically.")
             completion.call(false)
@@ -218,16 +281,26 @@ final class SavedClipsService: ObservableObject, @unchecked Sendable {
         // re-activates periodically while waiting.
         _ = target.activate()
         attemptPaste(target: target, name: name, generation: generation,
+                     changeCount: changeCount,
                      attempt: 0, completion: completion)
         return true
     }
 
     private func attemptPaste(target: NSRunningApplication, name: String,
-                              generation: Int, attempt: Int,
+                              generation: Int, changeCount: Int,
+                              attempt: Int,
                               completion: CompletionBox) {
         // A newer paste/copy superseded this one: never post a
         // stale ⌘V (the pasteboard now holds something else).
         guard generation == pasteGeneration else {
+            completion.call(false)
+            return
+        }
+        // The clipboard changed under us (user copied elsewhere
+        // while we waited): posting ⌘V would paste that newer
+        // content into the previous app. Abort and say so.
+        guard NSPasteboard.general.changeCount == changeCount else {
+            setMessage("Paste cancelled — the clipboard changed before it could paste. Press ⌘V where you need it.")
             completion.call(false)
             return
         }
@@ -239,7 +312,8 @@ final class SavedClipsService: ObservableObject, @unchecked Sendable {
         if NSWorkspace.shared.frontmostApplication?.processIdentifier
             == target.processIdentifier {
             // PasteService re-checks frontmost + trust at post time.
-            if PasteService.paste(into: target) {
+            if PasteService.paste(into: target,
+                                       expectedChangeCount: changeCount) {
                 setMessage("Pasted into \(name).")
                 completion.call(true)
             } else {
@@ -259,36 +333,117 @@ final class SavedClipsService: ObservableObject, @unchecked Sendable {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
             self?.attemptPaste(target: target, name: name,
                                generation: generation,
+                               changeCount: changeCount,
                                attempt: attempt + 1,
                                completion: completion)
         }
     }
 
+    // Every mutation persists and surfaces a failure in
+    // `lastMessage` with wording for that operation: a delete
+    // whose write failed will resurrect on restart, and the
+    // user must hear that, not a generic "couldn't save".
+    // (persist() reporting already covered add; these callers
+    // used to discard the result entirely.)
     func delete(_ clip: Clip) {
         clips.removeAll { $0.id == clip.id }
-        persist()
+        persist(failure: "Deleted here, but the change couldn't be saved to disk — it may reappear after a restart.")
     }
 
     func togglePin(_ clip: Clip) {
         guard let i = clips.firstIndex(where: { $0.id == clip.id }) else { return }
         clips[i].pinned.toggle()
-        persist()
+        persist(failure: "Pin change couldn't be saved to disk — it may not survive a restart.")
     }
 
     func rename(_ clip: Clip, title: String) {
         guard let i = clips.firstIndex(where: { $0.id == clip.id }) else { return }
         clips[i].title = title.trimmingCharacters(in: .whitespaces)
-        persist()
+        persist(failure: "The new title couldn't be saved to disk — it may not survive a restart.")
     }
+
+    var unpinnedCount: Int { clips.filter { !$0.pinned }.count }
 
     func clearUnpinned() {
         clips.removeAll { !$0.pinned }
-        persist()
+        persist(failure: "Cleared here, but the change couldn't be saved to disk — the texts may reappear after a restart.")
     }
 
-    func deleteAll() {
+    /// Delete-all-data, synchronous and verified: cancel any
+    /// pending paste, close and clear the editor draft, drop
+    /// the list, and delete the store file AND every
+    /// quarantined copy (`saved-clips.json.corrupt-*`) beside
+    /// it — the old deleteAll only rewrote the main file, so
+    /// quarantined text survived a "delete everything". The
+    /// persistence block (unreadable file left untouched) does
+    /// not apply here: the user explicitly asked for deletion.
+    /// Returns plain-language failures; empty means verified
+    /// gone. The AppState tree sweep is the backstop, and
+    /// `restoreEmptyStorage()` recreates the folder after it.
+    @discardableResult
+    func deleteAll() -> [String] {
+        cancelPendingPaste()
+        editorDraft = ""
+        editorOpen = false
         clips = []
-        persist()
+        cachedStorageBytes = 0
+        var failures: [String] = []
+        let entries = (try? FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: nil)) ?? []
+        var targets = entries.filter {
+            $0.lastPathComponent == fileURL.lastPathComponent
+                || $0.lastPathComponent.hasPrefix(
+                    fileURL.lastPathComponent + ".corrupt-")
+        }
+        if !targets.contains(where: {
+            $0.lastPathComponent == fileURL.lastPathComponent
+        }), FileManager.default.fileExists(atPath: fileURL.path) {
+            targets.append(fileURL)
+        }
+        for target in targets {
+            do {
+                try FileManager.default.removeItem(at: target)
+            } catch {
+                if FileManager.default.fileExists(atPath: target.path) {
+                    failures.append("Saved text file \(target.lastPathComponent) couldn't be deleted (\(error.localizedDescription)).")
+                }
+            }
+        }
+        // Verified, not assumed.
+        let remaining = (try? FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: nil)) ?? []
+        if remaining.contains(where: {
+            $0.lastPathComponent == fileURL.lastPathComponent
+                || $0.lastPathComponent.hasPrefix(
+                    fileURL.lastPathComponent + ".corrupt-")
+        }), failures.isEmpty {
+            failures.append("Some saved-text files are still on disk after deletion.")
+        }
+        if failures.isEmpty {
+            // The unreadable file the block was protecting is
+            // gone at the user's explicit request; saving may
+            // resume, and the stale load warning with it.
+            persistenceBlocked = false
+            loadError = nil
+            setMessage(nil)
+        } else {
+            setMessage(failures[0])
+        }
+        return failures
+    }
+
+    /// After the AppState delete-all sweep removes the whole
+    /// NotchDesk folder, recreate this store's folder so the
+    /// next save does not fail into a missing directory.
+    @discardableResult
+    func restoreEmptyStorage() -> [String] {
+        do {
+            try FileManager.default.createDirectory(
+                at: directory, withIntermediateDirectories: true)
+            return []
+        } catch {
+            return ["The saved-text folder couldn't be recreated (\(error.localizedDescription)); saving may fail until NotchDesk is restarted."]
+        }
     }
 
     var storageDescription: String {
@@ -300,6 +455,15 @@ final class SavedClipsService: ObservableObject, @unchecked Sendable {
     private func load() {
         guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
         do {
+            // Size-check before reading: a store past the cap
+            // (hand-edited, or written by a future build) is
+            // quarantined below like a corrupt file, never
+            // decoded whole into memory on launch.
+            let size = (try? FileManager.default.attributesOfItem(
+                atPath: fileURL.path))?[.size] as? NSNumber
+            guard (size?.int64Value ?? 0) <= Int64(Self.maxStoreBytes) else {
+                throw CocoaError(.fileReadTooLarge)
+            }
             let data = try Data(contentsOf: fileURL)
             let decoded = try JSONDecoder().decode([Clip].self, from: data)
             cachedStorageBytes = Int64(data.count)
@@ -351,21 +515,35 @@ final class SavedClipsService: ObservableObject, @unchecked Sendable {
     /// after saving must not lose the clip. Failures surface in
     /// `lastMessage` instead of being swallowed.
     @discardableResult
-    private func persist(reporting: Bool = true) -> Bool {
+    private func persist(reporting: Bool = true,
+                         failure: String? = nil) -> Bool {
         if persistenceBlocked {
             if reporting {
-                setMessage("Couldn't save — the unreadable saved-text file was left untouched.")
+                // Honest about the block for every operation,
+                // not just add: nothing was written, so the
+                // change exists only until restart.
+                setMessage(failure.map {
+                    $0 + " Saving is paused because the saved-text file on disk couldn't be read and was left untouched."
+                } ?? "Couldn't save — the unreadable saved-text file was left untouched.")
             }
             return false
         }
         do {
+            // Synchronous encode on purpose (see above): with
+            // the per-clip ceiling and the item cap the store
+            // is bounded, and an off-main encode would need a
+            // write-ordering generation to avoid an older
+            // snapshot landing after a newer one — risk not
+            // worth taking for a bounded write.
             let data = try JSONEncoder().encode(clips)
             try data.write(to: fileURL, options: .atomic)
             cachedStorageBytes = Int64(data.count)
             return true
         } catch {
             if reporting {
-                setMessage("Couldn't save to disk (\(error.localizedDescription)). Kept in the app for now — it may not survive a restart.")
+                setMessage(failure.map {
+                    $0 + " (\(error.localizedDescription))"
+                } ?? "Couldn't save to disk (\(error.localizedDescription)). Kept in the app for now — it may not survive a restart.")
             }
             return false
         }

@@ -121,11 +121,15 @@ when you type or paste it in and press Save.
 
 Your data is stored **unencrypted on this Mac**: settings (including
 the cached weather city and reading) in UserDefaults, and saved
-clipboard text, shelf file copies and Starvii chats (including their
-attachments) in `~/Library/Application Support/NotchDesk/`. Anyone
-with access to your Mac account can read those files. The one
-exception is your Gemini API key, which is stored in your Mac's
-Keychain. The app is **not sandboxed**.
+clipboard text, shelf file copies, Starvii chats (including their
+attachments) and the last Spotify track with its artwork (kept so
+it can stay on screen after you quit Spotify, unless you turn that
+off in Settings) in `~/Library/Application Support/NotchDesk/`.
+Anyone with access to your Mac account can read those files. The
+one exception is your Gemini API key itself, which is stored in
+your Mac's Keychain — only its last four characters are kept in
+UserDefaults, so Settings can show which key is saved. The app is
+**not sandboxed**.
 
 These features do use the network, and this is all of it:
 

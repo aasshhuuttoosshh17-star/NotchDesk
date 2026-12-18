@@ -24,6 +24,11 @@ struct BatteryView: View {
     var body: some View {
         PanelScroll {
             VStack(alignment: .leading, spacing: 12) {
+                if let readError = battery.readError {
+                    Text(readError)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.orange)
+                }
                 if battery.devices.isEmpty {
                     emptyState
                 } else {
@@ -142,7 +147,9 @@ struct BatteryView: View {
                 .foregroundStyle(DesignTokens.tertiaryText)
             Text(battery.hasLoaded
                  ? "No battery devices found"
-                 : "Checking batteries…")
+                 : (battery.readError == nil
+                    ? "Checking batteries…"
+                    : "Batteries couldn't be checked"))
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(.white)
             Text("Connect Bluetooth headphones or other devices and they'll show up here.")

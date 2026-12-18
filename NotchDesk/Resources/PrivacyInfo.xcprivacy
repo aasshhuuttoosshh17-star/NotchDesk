@@ -14,24 +14,45 @@
 				<string>CA92.1</string>
 			</array>
 		</dict>
-		<!-- Stats shows free/total disk space to the user (85F4.1). -->
+		<!-- Stats shows free/total disk space to the user (85F4.1),
+		     and the Shelf checks there is enough free space
+		     before copying a dropped file in (E174.1: checking
+		     whether there is sufficient disk space to write a
+		     file). -->
 		<dict>
 			<key>NSPrivacyAccessedAPIType</key>
 			<string>NSPrivacyAccessedAPICategoryDiskSpace</string>
 			<key>NSPrivacyAccessedAPITypeReasons</key>
 			<array>
 				<string>85F4.1</string>
+				<string>E174.1</string>
+			</array>
+		</dict>
+		<!-- Starvii's orphan sweep reads the modification dates
+		     of attachment folders inside the app's own
+		     Application Support folder, to delete leftover
+		     folders from earlier sessions (C617.1: timestamps
+		     of files inside the app's own container/folder).
+		     Timestamps are never displayed, sent anywhere, or
+		     read for files outside the app's own folder. -->
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryFileTimestamp</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>C617.1</string>
 			</array>
 		</dict>
 	</array>
-	<!-- Collected data: only what Starvii sends, at the user's
-	     direction and with the user's own Gemini API key —
-	     chat text and attachments go to Google Gemini so it
-	     can answer. NotchDesk has no account, no analytics
-	     and no server of its own, and nothing is linked to
-	     the user's identity by NotchDesk or used for tracking.
-	     The other network traffic is weather (approximate
-	     coordinates to Open-Meteo and BigDataCloud), lyrics
+	<!-- Collected data: only what Starvii and weather send.
+	     Starvii chat text and attachments go to Google Gemini,
+	     at the user's direction and with the user's own Gemini
+	     API key, so it can answer; weather sends approximate
+	     coordinates (about 1 km, coarse location below) to
+	     Open-Meteo and BigDataCloud. NotchDesk has no account,
+	     no analytics and no server of its own, and nothing is
+	     linked to the user's identity by NotchDesk or used for
+	     tracking. The remaining network traffic is lyrics
 	     (track title/artist/album/duration to LRCLIB) and
 	     album artwork from Spotify's image CDN; updates are
 	     not configured yet, so the placeholder feed is never
@@ -41,6 +62,22 @@
 		<dict>
 			<key>NSPrivacyCollectedDataType</key>
 			<string>NSPrivacyCollectedDataTypeOtherUserContent</string>
+			<key>NSPrivacyCollectedDataTypeLinked</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypeTracking</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypePurposes</key>
+			<array>
+				<string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string>
+			</array>
+		</dict>
+		<!-- Weather: approximate coordinates, rounded to about
+		     1 km (coarse location, never precise), sent to
+		     Open-Meteo for the forecast and BigDataCloud for
+		     the city name, only with Location permission. -->
+		<dict>
+			<key>NSPrivacyCollectedDataType</key>
+			<string>NSPrivacyCollectedDataTypeCoarseLocation</string>
 			<key>NSPrivacyCollectedDataTypeLinked</key>
 			<false/>
 			<key>NSPrivacyCollectedDataTypeTracking</key>

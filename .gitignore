@@ -10,10 +10,16 @@ xcuserdata/
 # Release artefacts
 *.zip
 *.dmg
+*.app
+*.log
 
 # Secrets / local config
 .env
 .env.*
+*.key
+*.pem
+*.p12
+*.cer
 
 # Internal working notes — never commit these
 REVIEW_*.md

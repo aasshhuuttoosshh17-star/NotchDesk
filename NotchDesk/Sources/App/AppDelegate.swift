@@ -5,8 +5,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var notchPanel: NotchPanel?
     var menuBar: MenuBarShell?
     var hotkeys: HotkeyManager?
+    /// This process is a second copy and is quitting in
+    /// favour of the running one: it must not persist
+    /// settings/chat state over the real instance's.
+    private var isDuplicateInstance = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Single instance. LaunchServices normally prevents
+        // a second copy, but `open -n`, a copied bundle or a
+        // dev build beside the installed one bypasses that —
+        // and two copies would fight over the notch, the
+        // global hotkeys and the same data files. The older
+        // process wins (lower PID, so two simultaneous
+        // launches cannot both quit); the newer activates it
+        // and exits before creating a panel or registering
+        // any hotkey.
+        if let bundleID = Bundle.main.bundleIdentifier {
+            let ownPID = ProcessInfo.processInfo.processIdentifier
+            let existing = NSRunningApplication
+                .runningApplications(withBundleIdentifier: bundleID)
+                .filter { $0.processIdentifier != ownPID
+                    && $0.processIdentifier < ownPID }
+                .sorted { $0.processIdentifier < $1.processIdentifier }
+                .first
+            if let existing {
+                isDuplicateInstance = true
+                existing.activate()
+                NSApp.terminate(nil)
+                return
+            }
+        }
         NSApp.setActivationPolicy(.accessory)
         NSApp.appearance = NSAppearance(named: .darkAqua)
         installEditMenu()
@@ -41,6 +69,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        guard !isDuplicateInstance else { return }
         // Flush any unsaved Starvii chat state first, so a quit
         // mid-conversation never loses the last exchange; then
         // persist settings as before.
@@ -49,6 +78,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard !isDuplicateInstance else { return false }
         AppState.shared.expandPanel()
         return true
     }

@@ -15,12 +15,27 @@ struct NotchGeometry: Equatable {
     /// user is actually hovering. The notch does not move when
     /// an app goes full screen, so reuse the cached rect.
     /// Main-thread only (all panel geometry work is).
+    /// Keyed by display ID + frame: two displays can share
+    /// a frame (mirroring, identical externals) and one
+    /// display can change frame (resolution switch) — a
+    /// frame-only key could hand one display's notch to
+    /// another. Entries for displays/frames that no longer
+    /// exist are pruned on every lookup.
     private nonisolated(unsafe) static var cachedNotch: [String: NSRect] = [:]
+
+    private static func cacheKey(for screen: NSScreen) -> String {
+        let id = (screen.deviceDescription[
+            NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?
+            .uint32Value ?? 0
+        return "\(id)|\(screen.frame)"
+    }
 
     static func forScreen(_ screen: NSScreen) -> NotchGeometry {
         let safeTop = screen.safeAreaInsets.top
         let menuBand = max(0, screen.frame.maxY - screen.visibleFrame.maxY)
-        let key = "\(screen.frame)"
+        let liveKeys = Set(NSScreen.screens.map { cacheKey(for: $0) })
+        cachedNotch = cachedNotch.filter { liveKeys.contains($0.key) }
+        let key = cacheKey(for: screen)
         if safeTop > 0,
            let left = screen.auxiliaryTopLeftArea,
            let right = screen.auxiliaryTopRightArea {
@@ -148,6 +163,7 @@ final class NotchPanel: NSPanel {
     private var allowsKey = false
     private nonisolated(unsafe) var outsideClickMonitor: Any?
     private nonisolated(unsafe) var mouseMovedMonitor: Any?
+    private nonisolated(unsafe) var localMouseMovedMonitor: Any?
     /// Hover is position-derived, never event-trusting: entered/
     /// exited events, mouse-moved events and a watchdog tick all
     /// funnel into evaluateHover(), which decides from where the
@@ -173,6 +189,16 @@ final class NotchPanel: NSPanel {
     /// mouse-down was why clicking to drag a screenshot/file
     /// closed the notch before the drag even started.
     private var outsidePressPending = false
+    /// Which mouse button the deferred press / drag pin is
+    /// waiting on (pressedMouseButtons bitmask: 1 left,
+    /// 2 right, 4+ other). Right/other outside presses are
+    /// deferred exactly like left ones; polling only the
+    /// left button would decide them at mouse-down.
+    private var dragButtonMask = 1
+    /// This drag opened the panel (it was collapsed/hover):
+    /// on drop the panel stays open but must not hold key
+    /// status or app activation it never needed.
+    private var dragOpenedPanel = false
     private var dragPollWork: DispatchWorkItem?
     private nonisolated(unsafe) var screenObserver: NSObjectProtocol?
     private nonisolated(unsafe) var spaceObserver: NSObjectProtocol?
@@ -202,9 +228,11 @@ final class NotchPanel: NSPanel {
         isMovable = false
         isMovableByWindowBackground = false
         ignoresMouseEvents = false
-        // Entered/exited tracking only; mouseMoved events would
-        // flood the main thread for no benefit.
-        acceptsMouseMovedEvents = false
+        // Mouse-moved only while collapsed, where the local
+        // monitor below needs it for the extended trigger;
+        // hover/expanded turn it off (watchdog/tracking
+        // cover those, and moved events would flood).
+        acceptsMouseMovedEvents = true
         becomesKeyOnlyIfNeeded = true
         animationBehavior = .none
         applyLayering()
@@ -271,6 +299,22 @@ final class NotchPanel: NSPanel {
             }
             self.evaluateHover()
         }
+        // The global monitor never sees moves over our own
+        // window, and the trigger extends below the notch
+        // where the collapsed window does not reach — with
+        // the app active (Settings key field, picker) those
+        // moves are delivered locally instead. Same guard,
+        // same position check; the event is always passed on.
+        localMouseMovedMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: .mouseMoved) { [weak self] event in
+            guard let self, self.state != .expanded else { return event }
+            if self.state == .collapsed,
+               NSEvent.mouseLocation.y < self.triggerZone.minY - 4 {
+                return event
+            }
+            self.evaluateHover()
+            return event
+        }
         reposition()
     }
 
@@ -283,6 +327,9 @@ final class NotchPanel: NSPanel {
             NSWorkspace.shared.notificationCenter.removeObserver(appObserver)
         }
         if let mouseMovedMonitor { NSEvent.removeMonitor(mouseMovedMonitor) }
+        if let localMouseMovedMonitor {
+            NSEvent.removeMonitor(localMouseMovedMonitor)
+        }
         removeOutsideClickMonitor()
     }
 
@@ -294,6 +341,10 @@ final class NotchPanel: NSPanel {
     /// Sendable check for nonisolated callers (AppState): NSScreen
     /// itself must not cross out of the main actor.
     var hasTargetScreen: Bool { targetScreen() != nil }
+
+    /// Visible frame of the target screen, for AppState's
+    /// small-display size clamp (NSScreen stays main-side).
+    var targetVisibleFrame: NSRect? { targetScreen()?.visibleFrame }
 
     func targetScreen() -> NSScreen? {
         let screens = NSScreen.screens
@@ -316,9 +367,10 @@ final class NotchPanel: NSPanel {
         let geo = NotchGeometry.forScreen(screen)
         if state == .collapsed {
             if geo.hasNotch { return geo.notchRect }
-            return NSRect(x: screen.frame.midX - size.width / 2,
+            let width = min(size.width, max(1, screen.frame.width - 8))
+            return NSRect(x: screen.frame.midX - width / 2,
                           y: screen.frame.maxY - size.height,
-                          width: size.width, height: size.height)
+                          width: width, height: size.height)
         }
         return hangingFrame(size: size, on: screen)
     }
@@ -328,13 +380,22 @@ final class NotchPanel: NSPanel {
     /// hover zone needs the peek's frame while still collapsed.
     private func hangingFrame(size: CGSize, on screen: NSScreen) -> NSRect {
         let geo = NotchGeometry.forScreen(screen)
+        // Never larger than the screen it hangs on, whatever
+        // size was asked for (small-display clamp; normal
+        // displays are untouched).
+        let clamped = CGSize(
+            width: min(size.width, max(1, screen.frame.width - 8)),
+            height: min(size.height,
+                        max(1, screen.visibleFrame.height - 8)))
         let centreX = geo.hasNotch ? geo.notchRect.midX : screen.frame.midX
         let topY = geo.hasNotch ? geo.notchRect.minY : screen.visibleFrame.maxY
-        var origin = NSPoint(x: centreX - size.width / 2, y: topY - size.height)
+        var origin = NSPoint(x: centreX - clamped.width / 2,
+                             y: topY - clamped.height)
         origin.x = min(max(origin.x, screen.frame.minX + 4),
-                       max(screen.frame.minX + 4, screen.frame.maxX - size.width - 4))
+                       max(screen.frame.minX + 4,
+                           screen.frame.maxX - clamped.width - 4))
         origin.y = max(origin.y, screen.visibleFrame.minY + 4)
-        return NSRect(origin: origin, size: size)
+        return NSRect(origin: origin, size: clamped)
     }
 
     /// Recompute the cached hover geometry for the current screen.
@@ -397,7 +458,10 @@ final class NotchPanel: NSPanel {
         let width = geo.hasNotch
             ? min(max(geo.notchRect.width + 300, 460), DesignTokens.hoverMaxWidth)
             : DesignTokens.hoverMaxWidth
-        return CGSize(width: width, height: DesignTokens.hoverHeight)
+        return CGSize(
+            width: min(width, max(280, screen.frame.width - 8)),
+            height: min(DesignTokens.hoverHeight,
+                        max(120, screen.visibleFrame.height - 8)))
     }
 
     private func size(for state: PanelState, on screen: NSScreen) -> CGSize {
@@ -481,7 +545,25 @@ final class NotchPanel: NSPanel {
         // applySettings() funnels through here, so the
         // full-screen toggle applies live.
         applyLayering()
-        guard let screen = targetScreen() else { orderOut(nil); return }
+        guard let screen = targetScreen() else {
+            // No display left: an expanded/hover panel has
+            // nowhere to be. Collapse synchronously (state,
+            // services, pins) instead of leaving AppState
+            // believing a panel is open on a gone screen.
+            orderOut(nil)
+            if state != .collapsed {
+                appState.collapseForScreenRemoval()
+            }
+            return
+        }
+        // A display change can drop key status mid-typing.
+        // Restore it only when the user was actually typing
+        // (text field first responder) or a modal sheet is
+        // up — never steal focus from another app just
+        // because a monitor was plugged in while the panel
+        // happened to be open.
+        let restoreKey = isExpanded && !isKeyWindow
+            && (firstResponder is NSText || attachedSheet != nil)
         let size = size(for: state, on: screen)
         if isExpanded, appState.expandedPanelSize != size {
             appState.expandedPanelSize = size
@@ -492,7 +574,11 @@ final class NotchPanel: NSPanel {
         if target != frame { setFrame(target, display: true) }
         // An open peek/panel must survive entering full screen:
         // if the Space switch ordered it out, bring it back.
-        if state != .collapsed { orderFrontRegardless() }
+        // The collapsed trigger likewise: after a display
+        // removal/return it was ordered out, and an ordered-out
+        // trigger receives no hover or clicks at all.
+        if state != .collapsed || !isVisible { orderFrontRegardless() }
+        if restoreKey { makeKeyAndOrderFront(nil) }
         refreshZones()
         // Screen/settings changed under a stationary cursor: no
         // entered/exited event will fire, so re-derive hover from
@@ -505,6 +591,8 @@ final class NotchPanel: NSPanel {
 
     func showCollapsed() {
         state = .collapsed
+        ignoresMouseEvents = false
+        acceptsMouseMovedEvents = true
         allowsKey = false
         hosting?.wantsKeyboard = false
         stopHoverWatchdog()
@@ -519,6 +607,8 @@ final class NotchPanel: NSPanel {
     func showHover() {
         guard state == .collapsed, let screen = targetScreen() else { return }
         state = .hover
+        ignoresMouseEvents = false
+        acceptsMouseMovedEvents = false
         // Window jumps straight to final size; SwiftUI animates the
         // content reveal as a GPU transform. Animating the window
         // frame relayouts SwiftUI + recomputes the glass blur on
@@ -533,10 +623,15 @@ final class NotchPanel: NSPanel {
     }
 
     /// Full panel. Only the down-arrow, hotkey or menu gets here —
-    /// hover alone never does.
-    func expand() {
+    /// hover alone never does. `makeKey` is false only for a
+    /// drag-opened Shelf: it opens without taking key status
+    /// from the app being dragged from (a later click in a
+    /// text field still takes key via needsPanelToBecomeKey).
+    func expand(makeKey: Bool = true) {
         guard let screen = targetScreen() else { return }
         state = .expanded
+        ignoresMouseEvents = false
+        acceptsMouseMovedEvents = false
         allowsKey = true
         hosting?.wantsKeyboard = true
         let size = DesignTokens.panelSize(width: appState.settings.panelWidth,
@@ -549,7 +644,7 @@ final class NotchPanel: NSPanel {
         setFrame(frame(for: size, on: screen), display: false)
         applyLayering()
         orderFrontRegardless()
-        makeKeyAndOrderFront(nil)
+        if makeKey { makeKeyAndOrderFront(nil) }
         installOutsideClickMonitor()
         refreshZones()
     }
@@ -561,17 +656,25 @@ final class NotchPanel: NSPanel {
     func beginCollapse() {
         allowsKey = false
         hosting?.wantsKeyboard = false
+        // The exit transform must not eat clicks meant for
+        // the app underneath (or re-trigger hover) while it
+        // plays; collapse() restores events for the trigger.
+        ignoresMouseEvents = true
         removeOutsideClickMonitor()
         if isKeyWindow { resignKey() }
     }
 
     func collapse() {
         state = .collapsed
+        ignoresMouseEvents = false
+        acceptsMouseMovedEvents = true
         allowsKey = false
         hosting?.wantsKeyboard = false
         dragPollWork?.cancel()
         dragPollWork = nil
         outsidePressPending = false
+        dragButtonMask = 1
+        dragOpenedPanel = false
         appState.unpinDrag()
         removeOutsideClickMonitor()
         if isKeyWindow { resignKey() }
@@ -580,14 +683,18 @@ final class NotchPanel: NSPanel {
         // back to the invisible notch trigger.
         if let screen = targetScreen() {
             setFrame(frame(for: pillSize(on: screen), on: screen), display: false)
+        } else {
+            orderOut(nil)
         }
         refreshZones()
         // The frame just jumped under a possibly stationary
         // cursor, which synthesises no entered event: if the
         // cursor is at the notch (fast return during the exit
-        // animation, Esc with the cursor parked there), the peek
-        // reopens deterministically instead of staying shut until
-        // the cursor leaves and re-enters.
+        // animation), the peek reopens deterministically
+        // instead of staying shut until the cursor leaves and
+        // re-enters — unless the close was explicit (Esc /
+        // toggle), which suppresses reopening until the
+        // cursor leaves the trigger.
         evaluateHover()
     }
 
@@ -625,6 +732,17 @@ final class NotchPanel: NSPanel {
         case .expanded:
             return
         case .collapsed:
+            // Explicit close (Esc/hotkey) with the cursor
+            // parked in the trigger: stay shut until the
+            // cursor leaves, then hover works again.
+            if appState.hoverSuppressedUntilCursorLeavesTrigger {
+                if !triggerZone.contains(mouse) {
+                    appState.hoverSuppressedUntilCursorLeavesTrigger = false
+                }
+                intentWork?.cancel()
+                intentWork = nil
+                return
+            }
             guard appState.settings.hoverExpand,
                   triggerZone.contains(mouse) else {
                 intentWork?.cancel()
@@ -637,6 +755,7 @@ final class NotchPanel: NSPanel {
                 self.intentWork = nil
                 guard self.state == .collapsed,
                       self.appState.settings.hoverExpand,
+                      !self.appState.hoverSuppressedUntilCursorLeavesTrigger,
                       self.triggerZone.contains(NSEvent.mouseLocation)
                 else { return }
                 // HTML5 full screen may fire no Space/activate
@@ -659,6 +778,12 @@ final class NotchPanel: NSPanel {
                 }
                 return
             }
+            // A mouse button is down in the peek (seek drag,
+            // transport press): never collapse mid-gesture,
+            // even if the drag leaves the zone. The watchdog
+            // re-evaluates on release and closes then if the
+            // cursor is still outside.
+            if NSEvent.pressedMouseButtons != 0 { return }
             if !appState.settings.hoverExpand
                 || !hoverZoneRect.contains(mouse) {
                 // collapsePanel() itself refuses while drag-pinned;
@@ -698,21 +823,34 @@ final class NotchPanel: NSPanel {
 
     // MARK: - Click outside / Esc
 
+    /// The outside-click setting was switched off: a press
+    /// already deferred must not collapse on release. The
+    /// drag pin itself stays until release, so a drag into
+    /// the Shelf still cannot collapse mid-drag.
+    func clearOutsidePressPending() {
+        outsidePressPending = false
+    }
+
     private func installOutsideClickMonitor() {
         removeOutsideClickMonitor()
-        guard appState.settings.collapseOnOutsideClick else { return }
+        guard appState.settings.collapseOnOutsideClick else {
+            clearOutsidePressPending()
+            return
+        }
         outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(
             matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
             guard let self, self.isExpanded,
                   !self.frame.contains(NSEvent.mouseLocation) else { return }
-            if event.type == .leftMouseDown {
-                // Might be a drag into the Shelf, not a click:
-                // pin open and decide on release (finishDragPin).
-                self.outsidePressPending = true
-                self.appState.pinForDrag()
-            } else {
-                self.appState.collapsePanel()
-            }
+            // Every button defers to release, not just left:
+            // a right/other press may be a drag or a context
+            // menu, and collapsing at mouse-down yanked the
+            // panel away before either could happen. The pin
+            // polling waits on the actual button pressed.
+            self.dragButtonMask = event.type == .leftMouseDown
+                ? 1
+                : (1 << max(1, event.buttonNumber))
+            self.outsidePressPending = true
+            self.appState.pinForDrag()
         }
     }
 
@@ -727,9 +865,12 @@ final class NotchPanel: NSPanel {
     /// drop-to-Shelf highlight and handles the drop in place,
     /// and dragging out of the Shelf and back in is safe too.
     private func dragEnteredPanel() {
+        dragButtonMask = 1
         if state != .expanded {
             outsidePressPending = true
-            appState.open(tab: .shelf)
+            dragOpenedPanel = true
+            // Non-key: the drag source app keeps focus.
+            appState.openForDrag(tab: .shelf)
         }
         appState.pinForDrag()
     }
@@ -755,7 +896,10 @@ final class NotchPanel: NSPanel {
             appState.shelf.add(imageData: png, suggestedName: "Image.png")
             handled = true
         }
-        if handled { appState.open(tab: .shelf) }
+        if handled {
+            dragOpenedPanel = true
+            appState.openForDrag(tab: .shelf)
+        }
         return handled
     }
 
@@ -775,7 +919,7 @@ final class NotchPanel: NSPanel {
         dragPollWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.appState.dragPinned else { return }
-            if NSEvent.pressedMouseButtons & 1 == 0 {
+            if NSEvent.pressedMouseButtons & self.dragButtonMask == 0 {
                 self.finishDragPin()
             } else {
                 self.beginDragPinPolling()
@@ -796,7 +940,7 @@ final class NotchPanel: NSPanel {
         // (drag left the panel and continues elsewhere): that
         // must not unpin or collapse mid-drag. Keep polling
         // until the release actually happens.
-        if NSEvent.pressedMouseButtons & 1 != 0 {
+        if NSEvent.pressedMouseButtons & dragButtonMask != 0 {
             beginDragPinPolling()
             return
         }
@@ -804,10 +948,24 @@ final class NotchPanel: NSPanel {
         dragPollWork = nil
         let wasOutsidePress = outsidePressPending
         outsidePressPending = false
+        dragButtonMask = 1
+        let openedByDrag = dragOpenedPanel
+        dragOpenedPanel = false
         appState.unpinDrag()
         if wasOutsidePress, isExpanded,
            !frame.contains(NSEvent.mouseLocation) {
             appState.collapsePanel()
+        } else if openedByDrag, isExpanded {
+            // Dropped on the panel: it stays open, but a
+            // drag-opened Shelf holds no key status and no
+            // app activation — hand focus back if we took
+            // it, so typing continues in the source app.
+            if isKeyWindow { resignKey() }
+            if NSApp.isActive,
+               let previous = appState.previousApp,
+               !previous.isTerminated {
+                previous.activate()
+            }
         }
     }
 
@@ -818,19 +976,66 @@ final class NotchPanel: NSPanel {
         }
     }
 
-    override func sendEvent(_ event: NSEvent) {
-        super.sendEvent(event)
-    }
-
     override func cancelOperation(_ sender: Any?) {
-        appState.collapsePanel()
+        appState.collapsePanel(suppressHoverReopen: true)
     }
 
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 53 { // Esc
-            appState.collapsePanel()
+            appState.collapsePanel(suppressHoverReopen: true)
         } else {
             super.keyDown(with: event)
         }
+    }
+
+    /// Editing shortcuts, panel-locally. The panel is key
+    /// without the app being active, so the Edit menu's
+    /// key equivalents never fire and ⌘X/C/V/A/Z in the
+    /// Starvii composer / Clipboard input / Settings key
+    /// field went nowhere (or to the frontmost app).
+    /// Activating the app on every expand would fix the
+    /// menu but steal focus on every hover-open and break
+    /// paste-a-clip's previous-app flow, so instead the
+    /// panel routes the five editing commands straight to
+    /// the field editor when one is first responder.
+    /// Anything else falls through untouched — including
+    /// ⌘V with an image-only clipboard, which Starvii's
+    /// own key handler turns into an attachment.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard isExpanded,
+              let editor = firstResponder as? NSText else {
+            return super.performKeyEquivalent(with: event)
+        }
+        let flags = event.modifierFlags
+            .intersection(.deviceIndependentFlagsMask)
+        guard flags.contains(.command),
+              !flags.contains(.option),
+              !flags.contains(.control),
+              let key = event.charactersIgnoringModifiers?.lowercased(),
+              key.count == 1 else {
+            return super.performKeyEquivalent(with: event)
+        }
+        let selector: Selector?
+        switch (key, flags.contains(.shift)) {
+        case ("x", false): selector = #selector(NSText.cut(_:))
+        case ("c", false): selector = #selector(NSText.copy(_:))
+        case ("v", false):
+            // Image-only paste is Starvii's attach path, not
+            // a text paste: let it reach the view.
+            selector = NSPasteboard.general.string(forType: .string) == nil
+                ? nil
+                : #selector(NSText.paste(_:))
+        case ("a", false): selector = #selector(NSText.selectAll(_:))
+        case ("z", false): selector = Selector(("undo:"))
+        case ("z", true): selector = Selector(("redo:"))
+        default: selector = nil
+        }
+        guard let selector else {
+            return super.performKeyEquivalent(with: event)
+        }
+        // tryToPerform walks the responder chain from the
+        // field editor, which is how undo:/redo: (owned by
+        // the undo manager, not NSText) resolve.
+        return editor.tryToPerform(selector, with: nil)
     }
 }

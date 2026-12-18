@@ -14,8 +14,14 @@ struct NotchDeskApp: App {
     @StateObject private var appState = AppState.shared
 
     var body: some Scene {
+        // No standalone Settings window: Settings is a panel
+        // tab, opened from the menu bar / hotkey. The scene
+        // exists only because a SwiftUI App needs one; it
+        // renders nothing and nothing invokes it (the app
+        // menu is AppDelegate's, with no Settings item), so
+        // there is no second, divergent Settings surface.
         Settings {
-            SettingsPanelView(appState: appState)
+            EmptyView()
         }
     }
 }
@@ -105,11 +111,53 @@ final class AppState: ObservableObject, @unchecked Sendable {
         dragPinned = false
     }
 
-    /// True while a modal panel (the Settings app picker) is up.
-    /// Clicks in it are "outside" the notch panel, but collapsing
-    /// underneath the picker would strand the user; collapse is
-    /// refused until the picker closes.
-    var modalPinned = false
+    /// True while a modal panel (an alert, a file picker) is
+    /// up. Clicks in it are "outside" the notch panel, but
+    /// collapsing underneath it would strand the user;
+    /// collapse is refused until it closes.
+    ///
+    /// Pins are tokens, not one shared Bool: each presenter
+    /// acquires its own and releases exactly that one, so a
+    /// dismissal path that fires twice (alert button +
+    /// onChange) cannot clear another presenter's pin, and
+    /// onDisappear can release a presenter's pins without
+    /// touching anyone else's. The Bool setter remains as a
+    /// legacy latch for presenters not yet on tokens; either
+    /// source pins the panel.
+    private var modalPinTokens: Set<UUID> = []
+    private var legacyModalPinned = false
+    var modalPinned: Bool {
+        get { legacyModalPinned || !modalPinTokens.isEmpty }
+        set { legacyModalPinned = newValue }
+    }
+
+    @discardableResult
+    func acquireModalPin() -> UUID {
+        let token = UUID()
+        modalPinTokens.insert(token)
+        return token
+    }
+
+    /// Idempotent: releasing twice, or releasing nil, is a
+    /// no-op — alert buttons and onChange both release.
+    func releaseModalPin(_ token: UUID?) {
+        guard let token else { return }
+        modalPinTokens.remove(token)
+    }
+
+    /// Screen removal only: the presenting view may be gone
+    /// with the display, so no pin may outlive it.
+    func clearAllModalPins() {
+        modalPinTokens.removeAll()
+        legacyModalPinned = false
+    }
+
+    /// Set by an explicit close (Esc / toggle hotkey) while
+    /// the cursor is parked in the hover trigger: the peek
+    /// must not spring straight back open under the cursor.
+    /// NotchPanel clears it once the cursor leaves the
+    /// trigger, so the next approach hovers normally.
+    var hoverSuppressedUntilCursorLeavesTrigger = false
     @Published var tab: PanelTab = .home {
         didSet { if oldValue != tab { tabChanged() } }
     }
@@ -248,7 +296,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         if settings.showWeather { weather.refreshIfStale() }
     }
 
-    func expandPanel() {
+    func expandPanel(makeKey: Bool = true) {
         // Same desync guard as showHover: if there is no
         // screen to expand onto, do not commit .expanded
         // (NotchPanel.expand() would bail and leave AppState
@@ -259,18 +307,35 @@ final class AppState: ObservableObject, @unchecked Sendable {
         }
         collapseWork?.cancel()
         isCollapsing = false
+        hoverSuppressedUntilCursorLeavesTrigger = false
         if !panelVisible {
-            previousApp = NSWorkspace.shared.frontmostApplication
+            // Never record ourselves: if a previous expand
+            // activated the app (Settings key field, picker)
+            // and it is still frontmost, paste-a-clip would
+            // target NotchDesk itself. Keep the last real
+            // previous app instead.
+            let frontmost = NSWorkspace.shared.frontmostApplication
+            if let frontmost,
+               frontmost.processIdentifier
+                   != ProcessInfo.processInfo.processIdentifier {
+                previousApp = frontmost
+            }
         }
         // Publish the final size BEFORE the view swaps to expanded,
         // so content is laid out once at its final size and never
-        // reflows/clips during the reveal.
-        let finalSize = CGSize(width: expandedWidth, height: DesignTokens.panelHeight)
+        // reflows/clips during the reveal. Clamped to the
+        // target screen's visible frame, matching the window
+        // NotchPanel.expand actually sets — on a small display
+        // the view must not be laid out larger than its window.
+        let finalSize = notchPanel?.targetVisibleFrame.map {
+            DesignTokens.panelSize(width: settings.panelWidth,
+                                   visibleFrame: $0)
+        } ?? CGSize(width: expandedWidth, height: DesignTokens.panelHeight)
         if expandedPanelSize != finalSize { expandedPanelSize = finalSize }
         let alreadyShown = panelState == .expanded && contentShown
         if !alreadyShown { contentShown = false }
         panelState = .expanded
-        notchPanel?.expand()
+        notchPanel?.expand(makeKey: makeKey)
         if !alreadyShown { revealContent() }
         // tabChanged is guarded on .expanded, so opening
         // straight onto Starvii (hotkey/menu) never ran it;
@@ -286,18 +351,40 @@ final class AppState: ObservableObject, @unchecked Sendable {
             metrics.stop()
         }
         lyrics.setActive(tab == .home && settings.showLyrics)
-        if settings.showWeather { weather.refreshIfStale() }
+        // No weather refresh on expand: weather lives in the
+        // hover peek, and expanding (hotkey/menu/arrow) must
+        // not trigger a location prompt with no weather UI
+        // on screen to explain it. Hover refreshes it.
     }
 
-    func collapsePanel() {
+    func collapsePanel(suppressHoverReopen: Bool = false) {
         guard panelState != .collapsed, !isCollapsing,
               !dragPinned, !modalPinned else { return }
+        if suppressHoverReopen {
+            hoverSuppressedUntilCursorLeavesTrigger = true
+        }
         isCollapsing = true
         notchPanel?.beginCollapse()
         media.setPanelExpanded(false)
         metrics.stop()
         lyrics.setActive(false)
-        withAnimation(.easeOut(duration: 0.16)) {
+        // Activation residue: expanding is non-activating,
+        // but the Settings key field and the file pickers
+        // activate the app. If NotchDesk is still the active
+        // app at collapse, hand focus back to the app the
+        // user was in — otherwise their next keystrokes go
+        // to an invisible accessory app. Paste-a-clip is
+        // unaffected: it activates its target itself, so by
+        // the time it collapses here the app is no longer
+        // active and this is a no-op. An outside click is
+        // likewise unaffected: the clicked app activates
+        // before the release that collapses the panel.
+        if NSApp.isActive, let previousApp, !previousApp.isTerminated,
+           previousApp.processIdentifier
+               != ProcessInfo.processInfo.processIdentifier {
+            previousApp.activate()
+        }
+        withAnimation(DesignTokens.collapseAnimation) {
             contentShown = false
         }
         // Shrink the window back to the invisible notch trigger only
@@ -309,14 +396,16 @@ final class AppState: ObservableObject, @unchecked Sendable {
             self.notchPanel?.collapse()
         }
         collapseWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.17, execute: work)
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + DesignTokens.collapseDelay, execute: work)
     }
 
     /// Mouse came back during the exit animation: cancel the
     /// collapse and spring the content back instead of getting
     /// stuck invisible under the cursor.
     func cancelCollapse() {
-        guard isCollapsing else { return }
+        guard isCollapsing,
+              !hoverSuppressedUntilCursorLeavesTrigger else { return }
         // No screen to spring back onto: let the collapse
         // finish rather than committing contentShown over a
         // window that is not there.
@@ -337,19 +426,72 @@ final class AppState: ObservableObject, @unchecked Sendable {
     }
 
     func togglePanel() {
-        if panelVisible { collapsePanel() } else { expandPanel() }
+        // Toggle during the exit animation reopens instead
+        // of being swallowed by the isCollapsing guard: an
+        // expanded panel springs back, a closing hover peek
+        // opens the full panel the toggle asked for.
+        if isCollapsing {
+            // An explicit toggle outranks the hover-reopen
+            // suppression the close may have just set.
+            hoverSuppressedUntilCursorLeavesTrigger = false
+            if panelVisible { cancelCollapse() } else { expandPanel() }
+            return
+        }
+        if panelVisible {
+            collapsePanel(suppressHoverReopen: true)
+        } else {
+            expandPanel()
+        }
     }
 
     func open(tab: PanelTab) {
+        // A modal alert/picker owns its tab: switching away
+        // underneath it would dismiss or strand it and leak
+        // its pin. Re-opening the same tab is fine.
+        if modalPinned, tab != self.tab { return }
         self.tab = tab
         expandPanel()
+    }
+
+    /// Drag-open variant: the Shelf opens without taking key
+    /// status, so the app the user is dragging from keeps
+    /// focus; a click in the panel takes key as usual.
+    func openForDrag(tab: PanelTab) {
+        if modalPinned, tab != self.tab { return }
+        self.tab = tab
+        expandPanel(makeKey: false)
     }
 
     /// Hotkey / menu entry to the Clipboard tab with the
     /// "Save new text" input already open and focused.
     func openClipboardEditor() {
+        // A modal owns the panel; do not queue an editor
+        // request that would fire unexpectedly after it.
+        guard !modalPinned else { return }
         clipboardEditorPending = true
         open(tab: .clips)
+    }
+
+    /// The target display went away with no screen left to
+    /// move to: collapse immediately and synchronously —
+    /// no exit animation on a display that no longer
+    /// exists — and drop every pin whose presenter may
+    /// have gone with it. The panel reappears collapsed
+    /// when a display returns (reposition on the screen
+    /// parameters change).
+    func collapseForScreenRemoval() {
+        collapseWork?.cancel()
+        collapseWork = nil
+        isCollapsing = false
+        dragPinned = false
+        clearAllModalPins()
+        hoverSuppressedUntilCursorLeavesTrigger = false
+        contentShown = false
+        panelState = .collapsed
+        media.setPanelExpanded(false)
+        metrics.stop()
+        lyrics.setActive(false)
+        notchPanel?.collapse()
     }
 
     // MARK: - Settings application
@@ -359,18 +501,27 @@ final class AppState: ObservableObject, @unchecked Sendable {
         clips.maxItems = settings.clipMaxItems
         menuBar?.setVisible(settings.showInMenuBar)
         media.setPollSeconds(settings.spotifyPollSeconds)
+        // Artwork / keep-last-song gates sync here, on every
+        // settings change — not only when the now-playing
+        // view happens to appear. Toggling keep-last-song
+        // off in Settings forgets the remembered song (and
+        // cancels a launch) immediately, even though Home
+        // is not on screen.
+        media.setShowArtwork(settings.showArtwork)
+        media.setKeepLastSong(settings.keepLastSong)
         if panelVisible, tab == .stats {
             metrics.start(refreshSeconds: settings.statsRefreshSeconds)
         }
         // Weather/lyrics enablement applies now, not on the
-        // next hover/tab switch: turning weather on while the
-        // peek or panel is up fetches immediately; lyrics
-        // start/stop with the toggle (Home visibility still
-        // gates fetching). Artwork, appearance, clock, date
-        // and launcher are view-side and re-render from the
-        // settings republish in init's sink.
+        // next hover/tab switch — with one limit: weather
+        // fetches only while the hover peek (where weather
+        // is shown) is up. Toggling it on in expanded
+        // Settings must not fire a location prompt over a
+        // panel that shows no weather; the next hover
+        // fetches. Lyrics start/stop with the toggle (Home
+        // visibility still gates fetching).
         if settings.showWeather, lastWeatherSetting != true,
-           panelState != .collapsed {
+           panelState == .hover {
             weather.refreshIfStale()
         }
         lastWeatherSetting = settings.showWeather
@@ -385,8 +536,18 @@ final class AppState: ObservableObject, @unchecked Sendable {
         if lastOutsideClickSetting != settings.collapseOnOutsideClick {
             let changed = lastOutsideClickSetting != nil
             lastOutsideClickSetting = settings.collapseOnOutsideClick
+            if changed, !settings.collapseOnOutsideClick {
+                // A press already deferred under the old
+                // setting must not collapse on release now
+                // that the user has switched the behaviour off.
+                notchPanel?.clearOutsidePressPending()
+            }
             if changed, panelVisible {
-                notchPanel?.expand()
+                // Reinstall/remove the monitor without
+                // stealing key status the panel may not have
+                // (drag-opened Shelf).
+                notchPanel?.expand(
+                    makeKey: notchPanel?.isKeyWindow ?? false)
             }
         }
         notchPanel?.reposition()
@@ -469,7 +630,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
     func resetSettings() {
         settings.resetToDefaults()
         // A reset is not a weather toggle-on: don't fetch
-        // until the next hover/expand.
+        // until the next hover.
         lastWeatherSetting = settings.showWeather
         updates.resetLastCheck()
         applySettings()
@@ -477,13 +638,35 @@ final class AppState: ObservableObject, @unchecked Sendable {
         refreshHotkeyConflicts()
     }
 
-    func deleteAllData() {
-        clips.deleteAll()
-        shelf.clearAll()
-        // Starvii chats and attachments go; the Gemini API key
-        // deliberately stays in the Keychain — it is the user's
-        // credential, not app data, and Settings says so. It is
-        // removed only from the Starvii settings section.
+    /// Delete every piece of NotchDesk data on this Mac,
+    /// synchronously and verified, returning plain-language
+    /// failures for Settings to show (empty = everything
+    /// verified gone). Order matters:
+    /// 1. Each service stops its own resurrection paths and
+    ///    clears itself (clips cancel a pending paste and
+    ///    clear the editor draft; the shelf drains its copy
+    ///    queue; Starvii cancels generation and drains its
+    ///    copy queue).
+    /// 2. Settings reset + live re-apply, weather/lyrics/
+    ///    URL-cache cleared, last song forgotten.
+    /// 3. The whole Application Support/NotchDesk tree's
+    ///    contents are swept — quarantined corrupt copies,
+    ///    Shelf Orphaned-* folders, .partial-* leftovers,
+    ///    Starvii leftovers, LastTrack, anything a service
+    ///    forgot — and the sweep is verified by re-listing.
+    /// 4. Services recreate their empty storage, and the
+    ///    last-song/Starvii clears run once more so a write
+    ///    queued before the sweep cannot resurrect files
+    ///    after it.
+    /// The Gemini API key deliberately stays in the Keychain
+    /// — it is the user's credential, not app data, and
+    /// Settings says so. It is removed only from the Starvii
+    /// settings section.
+    @discardableResult
+    func deleteAllData() -> [String] {
+        var failures: [String] = []
+        failures += clips.deleteAll()
+        failures += shelf.clearAll(includeQuarantined: true)
         starvii.deleteAllData()
         clipboardEditorPending = false
         shelfToast = nil
@@ -492,12 +675,71 @@ final class AppState: ObservableObject, @unchecked Sendable {
         updates.resetLastCheck()
         weather.clearAll()
         lyrics.clearCache()
-        media.clearLastTrack()
         // Artwork/lyrics/weather responses cached by URLSession.
         URLCache.shared.removeAllCachedResponses()
         lyrics.setActive(false)
         applySettings()
+        // After applySettings synced the reset keep-last-song/
+        // artwork settings into the service: clearing before
+        // it could let the sync re-remember the live track or
+        // reload the just-deleted song.
+        media.clearLastTrack()
+        failures += Self.sweepApplicationSupportTree()
+        failures += clips.restoreEmptyStorage()
+        failures += shelf.restoreEmptyStorage()
+        // Once more, after the sweep: a Starvii copy or a
+        // last-track write queued before delete-all must not
+        // recreate what the sweep just removed. Both clears
+        // are idempotent and drain/bump their generations.
+        starvii.deleteAllData()
+        if let starviiError = starvii.loadError {
+            failures.append(starviiError)
+        }
+        media.clearLastTrack()
         hotkeyManager?.registerDefaults()
         refreshHotkeyConflicts()
+        // Dedupe while keeping order: the same failure can be
+        // reported by a service and again by the sweep.
+        var seen = Set<String>()
+        return failures.filter { seen.insert($0).inserted }
+    }
+
+    /// Delete every entry inside Application
+    /// Support/NotchDesk (the folder itself stays), then
+    /// verify by re-listing. This is the backstop that
+    /// catches quarantined/orphaned/partial copies no
+    /// service's own clear knows about. Synchronous: the
+    /// caller must know the result before Settings claims
+    /// anything was deleted.
+    private static func sweepApplicationSupportTree() -> [String] {
+        let support = FileManager.default.urls(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Library/Application Support",
+                                        isDirectory: true)
+        let root = support.appendingPathComponent("NotchDesk",
+                                                  isDirectory: true)
+        guard FileManager.default.fileExists(atPath: root.path) else {
+            return []
+        }
+        var failures: [String] = []
+        let entries = (try? FileManager.default.contentsOfDirectory(
+            at: root, includingPropertiesForKeys: nil)) ?? []
+        for entry in entries {
+            do {
+                try FileManager.default.removeItem(at: entry)
+            } catch {
+                if FileManager.default.fileExists(atPath: entry.path) {
+                    failures.append("\(entry.lastPathComponent) couldn't be deleted (\(error.localizedDescription)).")
+                }
+            }
+        }
+        let remaining = (try? FileManager.default.contentsOfDirectory(
+            at: root, includingPropertiesForKeys: nil)) ?? []
+        if !remaining.isEmpty, failures.isEmpty {
+            failures.append("Some NotchDesk data is still on disk after deletion (\(remaining.map(\.lastPathComponent).joined(separator: ", "))).")
+        }
+        return failures
     }
 }
