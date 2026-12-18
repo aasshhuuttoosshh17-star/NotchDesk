@@ -111,6 +111,19 @@ final class NotchPanel: NSPanel {
         }
         self.hosting = hosting
 
+        // Content-fit: SwiftUI reports the expanded content height;
+        // resize the window to match (top edge stays under the notch).
+        appState.onExpandedHeightChange = { [weak self] height in
+            guard let self, self.state == .expanded,
+                  let screen = self.targetScreen() else { return }
+            let size = DesignTokens.panelSize(
+                width: self.appState.settings.panelWidth,
+                height: height, visibleFrame: screen.visibleFrame)
+            guard abs(size.height - self.frame.height) > 1 else { return }
+            self.appState.expandedPanelSize = size
+            self.animateFrame(to: self.frame(for: size, on: screen))
+        }
+
         screenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
             object: nil, queue: .main) { [weak self] _ in
@@ -143,9 +156,17 @@ final class NotchPanel: NSPanel {
     }
 
     /// Frame for a given size, centred on the notch and hanging directly
-    /// below it. On a screen without a notch, centred below the menu bar.
+    /// below it. Collapsed is the exception: the invisible trigger sits
+    /// exactly over the notch itself. On a screen without a notch,
+    /// centred below the menu bar (trigger: thin strip at the very top).
     func frame(for size: CGSize, on screen: NSScreen) -> NSRect {
         let geo = NotchGeometry.forScreen(screen)
+        if state == .collapsed {
+            if geo.hasNotch { return geo.notchRect }
+            return NSRect(x: screen.frame.midX - size.width / 2,
+                          y: screen.frame.maxY - size.height,
+                          width: size.width, height: size.height)
+        }
         let centreX = geo.hasNotch ? geo.notchRect.midX : screen.frame.midX
         let topY = geo.hasNotch ? geo.notchRect.minY : screen.visibleFrame.maxY
         var origin = NSPoint(x: centreX - size.width / 2, y: topY - size.height)
@@ -155,14 +176,13 @@ final class NotchPanel: NSPanel {
         return NSRect(origin: origin, size: size)
     }
 
-    /// Collapsed: exactly the notch's width, so the pill reads as a
-    /// short extension of the notch itself — not a long bar.
+    /// Collapsed: invisible trigger exactly over the notch (nothing
+    /// rendered). Fallback: thin strip at the top centre.
     private func pillSize(on screen: NSScreen) -> CGSize {
         let geo = NotchGeometry.forScreen(screen)
-        let width = geo.hasNotch
-            ? min(max(geo.notchRect.width, 150), 220)
-            : DesignTokens.pillFallbackWidth
-        return CGSize(width: width, height: DesignTokens.pillHeight)
+        if geo.hasNotch { return geo.notchRect.size }
+        return CGSize(width: DesignTokens.pillFallbackWidth,
+                      height: DesignTokens.pillHeight)
     }
 
     /// Hover peek: modestly wider than the notch (time left, Spotify
@@ -170,7 +190,7 @@ final class NotchPanel: NSPanel {
     private func hoverSize(on screen: NSScreen) -> CGSize {
         let geo = NotchGeometry.forScreen(screen)
         let width = geo.hasNotch
-            ? min(max(geo.notchRect.width + 180, 330), DesignTokens.hoverMaxWidth)
+            ? min(max(geo.notchRect.width + 220, 396), DesignTokens.hoverMaxWidth)
             : DesignTokens.hoverMaxWidth
         return CGSize(width: width, height: DesignTokens.hoverHeight)
     }
@@ -181,6 +201,7 @@ final class NotchPanel: NSPanel {
         case .hover: return hoverSize(on: screen)
         case .expanded:
             return DesignTokens.panelSize(width: appState.settings.panelWidth,
+                                          height: appState.expandedHeight,
                                           visibleFrame: screen.visibleFrame)
         }
     }
@@ -221,6 +242,7 @@ final class NotchPanel: NSPanel {
         allowsKey = true
         hosting?.wantsKeyboard = true
         let size = DesignTokens.panelSize(width: appState.settings.panelWidth,
+                                          height: appState.expandedHeight,
                                           visibleFrame: screen.visibleFrame)
         appState.expandedPanelSize = size
         animateFrame(to: frame(for: size, on: screen))
@@ -271,9 +293,15 @@ final class NotchPanel: NSPanel {
             // outside-click / Esc / chevron, so typing isn't lost.
             guard state == .hover else { return }
             let work = DispatchWorkItem { [weak self] in
-                guard let self, self.state == .hover,
-                      !self.frame.insetBy(dx: -6, dy: -6).contains(NSEvent.mouseLocation)
-                else { return }
+                guard let self, self.state == .hover else { return }
+                // Still hovering if the mouse is in the peek or up in
+                // the notch trigger zone above it.
+                var zone = self.frame.insetBy(dx: -6, dy: -6)
+                if let screen = self.targetScreen() {
+                    let geo = NotchGeometry.forScreen(screen)
+                    if geo.hasNotch { zone = zone.union(geo.notchRect) }
+                }
+                guard !zone.contains(NSEvent.mouseLocation) else { return }
                 self.appState.collapsePanel()
             }
             hoverWork = work

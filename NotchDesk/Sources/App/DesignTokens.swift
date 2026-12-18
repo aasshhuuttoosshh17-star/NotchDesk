@@ -1,35 +1,41 @@
 import AppKit
 import SwiftUI
 
-/// Dark design tokens. The whole app is dark: collapsed pill is solid
-/// black so it reads as part of the camera notch; the expanded panel is
-/// dark-tinted Liquid Glass (or solid black, per Settings).
+/// Dark design tokens. The whole app is dark; collapsed renders
+/// nothing (invisible notch trigger), hover/expanded are dark-tinted
+/// Liquid Glass (or solid black, per Settings).
 enum DesignTokens {
     static let panelCornerRadius: CGFloat = 26
-    static let pillCornerRadius: CGFloat = 18
     static let cardCornerRadius: CGFloat = 16
 
-    /// Collapsed pill: exactly the notch's width (derived at runtime),
-    /// hanging directly below it — a short extension of the notch,
-    /// never a long bar. Fallback width for screens without a notch.
-    static let pillHeight: CGFloat = 30
+    /// Collapsed: INVISIBLE. The panel is a transparent hover trigger
+    /// exactly over the camera notch — nothing is rendered until the
+    /// mouse arrives there. Fallback trigger size for screens
+    /// without a notch (thin strip at the top centre).
+    static let pillHeight: CGFloat = 6
     static let pillFallbackWidth: CGFloat = 190
 
     /// Hover peek: time on the left, Spotify on the right, down-arrow
-    /// below. Modestly wider than the notch, never screen-spanning.
-    static let hoverHeight: CGFloat = 126
-    static let hoverMaxWidth: CGFloat = 372
+    /// below. Wide enough that the time never wraps.
+    static let hoverHeight: CGFloat = 122
+    static let hoverMaxWidth: CGFloat = 420
 
-    /// Expanded panel: compact by design. Width comes from Settings
-    /// but is clamped so an old wide setting cannot balloon it.
-    static let panelHeight: CGFloat = 462
-    static let panelHeightCompact: CGFloat = 420
+    /// Expanded panel: height fits content exactly, capped here
+    /// (content scrolls internally beyond the cap). Width comes from
+    /// Settings but is clamped so an old wide setting cannot balloon it.
+    static let panelMaxHeight: CGFloat = 462
     static let panelMaxWidth: CGFloat = 520
+    /// Header (tabs) height inside the expanded panel.
+    static let expandedHeaderHeight: CGFloat = 49
+    /// Tallest a scrolling tab's content area may be.
+    static var expandedContentMaxHeight: CGFloat {
+        panelMaxHeight - expandedHeaderHeight
+    }
 
-    static func panelSize(width: Int, visibleFrame: NSRect) -> CGSize {
+    static func panelSize(width: Int, height: CGFloat, visibleFrame: NSRect) -> CGSize {
         let w = min(CGFloat(width), panelMaxWidth, max(400, visibleFrame.width - 24))
-        let h = visibleFrame.height >= panelHeight + 60 ? panelHeight : panelHeightCompact
-        return CGSize(width: w, height: min(h, max(360, visibleFrame.height - 16)))
+        let h = min(height, panelMaxHeight, max(200, visibleFrame.height - 16))
+        return CGSize(width: w, height: h)
     }
 
     // Text hierarchy on black/dark glass.

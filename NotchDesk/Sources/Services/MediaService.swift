@@ -31,11 +31,23 @@ final class MediaService: ObservableObject, @unchecked Sendable {
 
     enum Permission: Equatable { case unknown, granted, denied, notDetermined }
 
+    /// Honest, specific state for the UI. "Not installed" is only ever
+    /// shown when every check agrees Spotify is absent; a running
+    /// Spotify process can never produce it.
+    enum Status: Equatable {
+        case hasTrack
+        case notRunning
+        case notInstalled
+        case permissionDenied
+        case unavailable(String)
+    }
+
     @Published private(set) var track: Track?
     @Published private(set) var spotifyRunning = false
     @Published private(set) var spotifyInstalled = false
     @Published private(set) var permission: Permission = .unknown
     @Published private(set) var lastError: String?
+    @Published private(set) var status: Status = .notRunning
     @Published private(set) var artwork: NSImage?
 
     private var pollTimer: Timer?
@@ -50,15 +62,21 @@ final class MediaService: ObservableObject, @unchecked Sendable {
     private static let bundleID = "com.spotify.client"
     private static let separator = "\u{1F}"
 
-    /// Is Spotify installed? Checked three ways so it cannot
-    /// false-negative on a Mac where Spotify is plainly present:
-    /// a running instance with the bundle ID, LaunchServices lookup,
-    /// and the app bundle on disk. Any one of them means installed.
-    static func detectInstalled() -> Bool {
-        if NSWorkspace.shared.runningApplications.contains(
-            where: { $0.bundleIdentifier == bundleID }) {
-            return true
+    /// The running Spotify app, matched by bundle ID, display name or
+    /// bundle file name — any one is proof it exists and is running.
+    static func runningSpotify() -> NSRunningApplication? {
+        NSWorkspace.shared.runningApplications.first {
+            $0.bundleIdentifier == bundleID
+                || $0.localizedName == "Spotify"
+                || $0.bundleURL?.lastPathComponent == "Spotify.app"
         }
+    }
+
+    /// Is Spotify installed? Checked every refresh, never cached:
+    /// a running instance (by ID or name), LaunchServices lookup, and
+    /// the app bundle on disk (by name, with or without ID match).
+    static func detectInstalled() -> Bool {
+        if runningSpotify() != nil { return true }
         if NSWorkspace.shared.urlForApplication(
             withBundleIdentifier: bundleID) != nil {
             return true
@@ -69,13 +87,18 @@ final class MediaService: ObservableObject, @unchecked Sendable {
         ]
         return candidates.contains {
             FileManager.default.fileExists(atPath: $0)
-                && Bundle(path: $0)?.bundleIdentifier == bundleID
         }
     }
 
     private var spotifyIsRunning: Bool {
-        NSWorkspace.shared.runningApplications.contains(
-            where: { $0.bundleIdentifier == Self.bundleID })
+        Self.runningSpotify() != nil
+    }
+
+    static func isSpotify(_ app: NSRunningApplication?) -> Bool {
+        guard let app else { return false }
+        return app.bundleIdentifier == bundleID
+            || app.localizedName == "Spotify"
+            || app.bundleURL?.lastPathComponent == "Spotify.app"
     }
 
     init() {
@@ -89,19 +112,20 @@ final class MediaService: ObservableObject, @unchecked Sendable {
         let ws = NSWorkspace.shared.notificationCenter
         ws.addObserver(forName: NSWorkspace.didLaunchApplicationNotification,
                        object: nil, queue: .main) { [weak self] note in
-            if (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?
-                .bundleIdentifier == Self.bundleID {
+            if Self.isSpotify(note.userInfo?[NSWorkspace.applicationUserInfoKey]
+                              as? NSRunningApplication) {
                 self?.scheduleRefresh(delay: 0.5)
             }
         }
         ws.addObserver(forName: NSWorkspace.didTerminateApplicationNotification,
                        object: nil, queue: .main) { [weak self] note in
-            if (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?
-                .bundleIdentifier == Self.bundleID {
+            if Self.isSpotify(note.userInfo?[NSWorkspace.applicationUserInfoKey]
+                              as? NSRunningApplication) {
                 self?.track = nil
                 self?.artwork = nil
                 self?.artworkKey = nil
                 self?.spotifyRunning = false
+                self?.status = .notRunning
             }
         }
     }
@@ -170,42 +194,58 @@ final class MediaService: ObservableObject, @unchecked Sendable {
         end tell
         """
 
+    private static let queryScriptByID = queryScript
+        .replacingOccurrences(of: "application \"Spotify\"",
+                              with: "application id \"com.spotify.client\"")
+
     func refresh() {
         guard !querying else { return }
         spotifyInstalled = Self.detectInstalled()
         spotifyRunning = spotifyIsRunning
-        // Only a Spotify that is neither installed nor running is
-        // "not installed". A running instance always gets queried,
-        // whatever LaunchServices thinks.
-        guard spotifyInstalled || spotifyRunning else {
-            track = nil
-            return
-        }
+        // Detection never gates the query. The script itself reports
+        // "notrunning", and any answer proves Spotify is installed.
+        // (Gating on detection is what produced a permanent false
+        // "Spotify isn't installed" while Spotify was playing.)
         querying = true
         defer { querying = false }
-        guard let script = NSAppleScript(source: Self.queryScript) else { return }
         var error: NSDictionary?
-        let result = script.executeAndReturnError(&error)
+        var result = NSAppleScript(source: Self.queryScript)?
+            .executeAndReturnError(&error)
+        if error != nil, spotifyRunning {
+            // Name addressing failed while Spotify is plainly running:
+            // retry addressed by bundle ID before believing the error.
+            var retryError: NSDictionary?
+            let retry = NSAppleScript(source: Self.queryScriptByID)?
+                .executeAndReturnError(&retryError)
+            if retryError == nil {
+                result = retry
+                error = nil
+            }
+        }
         if let error {
             handleScriptError(error)
             return
         }
+        guard let result else { return }
         guard let value = result.stringValue else { return }
-        // Spotify answered: it is installed, full stop.
-        spotifyInstalled = true
         if value == "notrunning" {
             spotifyRunning = false
+            spotifyInstalled = Self.detectInstalled()
             track = nil
             artwork = nil
             artworkKey = nil
+            status = spotifyInstalled ? .notRunning : .notInstalled
             return
         }
+        // Spotify answered with playback state: it is installed.
+        spotifyInstalled = true
         spotifyRunning = true
         permission = .granted
         if value == "stopped" {
             track = nil
             artwork = nil
             artworkKey = nil
+            status = .notRunning
             restartTimer()
             return
         }
@@ -239,6 +279,7 @@ final class MediaService: ObservableObject, @unchecked Sendable {
             repeatEnabled: parts[12] == "true")
         let wasPlaying = track?.isPlaying
         track = newTrack
+        status = .hasTrack
         lastError = nil
         loadArtwork(for: newTrack)
         if wasPlaying != newTrack.isPlaying { restartTimer() }
@@ -246,25 +287,33 @@ final class MediaService: ObservableObject, @unchecked Sendable {
 
     private func handleScriptError(_ error: NSDictionary) {
         let number = (error[NSAppleScript.errorNumber] as? NSNumber)?.intValue ?? 0
+        let message = error[NSAppleScript.errorMessage] as? String ?? ""
+        // Re-check ground truth at error time; never trust a stale flag.
+        spotifyRunning = spotifyIsRunning
+        spotifyInstalled = Self.detectInstalled() || spotifyRunning
         switch number {
         case -1743:
             permission = .denied
+            status = .permissionDenied
             lastError = "macOS hasn't allowed NotchDesk to control Spotify. Turn it on in System Settings → Privacy & Security → Automation."
-        case -600, -609:
-            // "Application isn't running" from Apple Events. If the
-            // process is actually there this is transient (Spotify
-            // busy/starting) — keep the track and retry, and never
-            // report it as not installed.
-            if spotifyIsRunning {
-                spotifyInstalled = true
-                spotifyRunning = true
+        case -600, -609, -1728, -10814:
+            // "Application isn't running / can't be found" from Apple
+            // Events. If the process is actually there this is
+            // transient (Spotify busy/starting) — keep the track,
+            // retry, and never report it as not installed.
+            if spotifyRunning {
+                status = track == nil ? .unavailable("Spotify is running but didn't answer yet.") : .hasTrack
                 scheduleRefresh(delay: 0.6)
             } else {
-                spotifyRunning = false
                 track = nil
+                status = spotifyInstalled ? .notRunning : .notInstalled
             }
         default:
-            lastError = "Spotify didn't answer. Try again in a moment."
+            let detail = message.isEmpty ? "" : " (\(message))"
+            lastError = "Spotify didn't answer (error \(number))\(detail)."
+            if track == nil {
+                status = .unavailable(lastError ?? "Spotify didn't answer.")
+            }
         }
     }
 
@@ -315,8 +364,8 @@ final class MediaService: ObservableObject, @unchecked Sendable {
             return
         }
         let source = """
-            if application "Spotify" is running then
-                tell application "Spotify" to \(body)
+            if application id "com.spotify.client" is running then
+                tell application id "com.spotify.client" to \(body)
             end if
             """
         guard let script = NSAppleScript(source: source) else { return }
@@ -340,7 +389,7 @@ final class MediaService: ObservableObject, @unchecked Sendable {
                 lastError = "Spotify isn't installed on this Mac."
                 return
             }
-            let script = NSAppleScript(source: "tell application \"Spotify\" to play")
+            let script = NSAppleScript(source: "tell application id \"com.spotify.client\" to play")
             var error: NSDictionary?
             _ = script?.executeAndReturnError(&error)
             if let error { handleScriptError(error) }

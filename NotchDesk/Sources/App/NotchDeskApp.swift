@@ -28,13 +28,13 @@ enum PanelState: Equatable {
 }
 
 enum PanelTab: String, CaseIterable {
-    case overview = "Overview"
+    case home = "Home"
     case clips = "Clips"
     case stats = "Stats"
     case settings = "Settings"
     var icon: String {
         switch self {
-        case .overview: return "house.fill"
+        case .home: return "house.fill"
         case .clips: return "doc.on.clipboard.fill"
         case .stats: return "gauge.with.dots.needle.67percent"
         case .settings: return "gearshape.fill"
@@ -57,8 +57,26 @@ final class AppState: ObservableObject, @unchecked Sendable {
 
     @Published var panelState: PanelState = .collapsed
     var panelVisible: Bool { panelState == .expanded }
-    @Published var tab: PanelTab = .overview
+    @Published var tab: PanelTab = .home
     @Published var expandedPanelSize = CGSize(width: 480, height: 462)
+    /// Measured content height per tab, so the expanded panel fits
+    /// its content exactly (short when empty, capped when full).
+    private(set) var tabHeights: [PanelTab: CGFloat] = [:]
+    var onExpandedHeightChange: ((CGFloat) -> Void)?
+
+    func reportExpandedHeight(_ height: CGFloat) {
+        let clamped = min(max(height, 170), DesignTokens.panelMaxHeight)
+        if abs((tabHeights[tab] ?? 0) - clamped) > 1 {
+            tabHeights[tab] = clamped
+        }
+        if panelState == .expanded {
+            onExpandedHeightChange?(clamped)
+        }
+    }
+
+    var expandedHeight: CGFloat {
+        tabHeights[tab] ?? DesignTokens.panelMaxHeight
+    }
     @Published var hotkeyConflictLines: [String] = []
     /// App that was frontmost before the panel took key status, so
     /// paste-a-clip can return focus to it.

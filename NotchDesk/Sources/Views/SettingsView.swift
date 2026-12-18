@@ -20,7 +20,10 @@ struct SettingsPanelView: View {
     }
 
     var body: some View {
-        ScrollView {
+        // In the panel, height fits content up to the cap and scrolls;
+        // in the standalone Settings window it is uncapped.
+        FittingScroll(maxHeight: appState.panelState == .expanded
+                      ? DesignTokens.expandedContentMaxHeight : 10000) {
             VStack(alignment: .leading, spacing: 18) {
                 general
                 appearance

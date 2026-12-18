@@ -85,7 +85,9 @@ struct ClipsView: View {
             if clips.clips.isEmpty {
                 emptyState
             } else {
-                ScrollView {
+                // Height fits the clips, capped: beyond the cap the
+                // list scrolls and the panel never grows taller.
+                FittingScroll(maxHeight: 252) {
                     LazyVStack(spacing: 8) {
                         ForEach(clips.clips) { clip in
                             row(clip)
@@ -130,7 +132,8 @@ struct ClipsView: View {
                 .multilineTextAlignment(.center)
                 .foregroundStyle(DesignTokens.secondaryText)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 18)
     }
 
     private func row(_ clip: SavedClipsService.Clip) -> some View {

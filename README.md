@@ -1,10 +1,11 @@
 # NotchDesk
 
-A small dark panel that hangs underneath your MacBook's camera notch,
-exactly the notch's width. Hover it and it shows just two things —
-the time on the left, Spotify on the right — with a down-arrow below;
-click the arrow (or press ⌥Space) for the full panel. On a Mac
-without a notch it sits centred below the menu bar.
+Invisible until you need it: move your mouse to your MacBook's camera
+notch and a small dark panel appears underneath it showing just two
+things — the time on the left, Spotify on the right — with a
+down-arrow below; click the arrow (or press ⌥Space) for the full
+panel (Home, Clips, Stats, Settings). On a Mac without a notch, hover
+the top centre of the screen.
 
 Free and open source, MIT licensed. No account, no sign-in, nothing
 uploaded anywhere — everything is stored locally on your Mac.

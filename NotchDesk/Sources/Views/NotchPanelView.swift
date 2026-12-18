@@ -1,7 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// Root view: collapsed pill or expanded panel. Dark throughout.
+/// Root view: invisible collapsed trigger, hover peek, or expanded
+/// panel. Dark throughout.
 struct NotchPanelView: View {
     @ObservedObject var appState: AppState
     @ObservedObject var settings: SettingsStore
@@ -26,31 +27,18 @@ struct NotchPanelView: View {
     }
 }
 
-// MARK: - Collapsed pill
+// MARK: - Collapsed: invisible
 
+/// Collapsed renders NOTHING. The panel is a transparent hover trigger
+/// exactly over the camera notch; the peek appears only when the mouse
+/// arrives there. A click in the notch opens the full panel.
 struct PillView: View {
     @ObservedObject var appState: AppState
-    @State private var now = Date()
-    private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     var body: some View {
-        Button {
-            appState.showHover()
-        } label: {
-            Text(ClockFormat.time(now, settings: appState.settings, compact: true))
-                .font(.system(size: 14, weight: .semibold, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(.white)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .contentShape(RoundedRectangle(cornerRadius: DesignTokens.pillCornerRadius,
-                                               style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .background(
-            RoundedRectangle(cornerRadius: DesignTokens.pillCornerRadius, style: .continuous)
-                .fill(Color.black))
-        .onReceive(timer) { now = $0 }
-        .help("Hover for time and Spotify")
+        Color.clear
+            .contentShape(Rectangle())
+            .onTapGesture { appState.expandPanel() }
     }
 }
 
@@ -61,9 +49,6 @@ struct PillView: View {
 struct HoverView: View {
     @ObservedObject var appState: AppState
     @ObservedObject var media: MediaService
-    @State private var now = Date()
-    @State private var seeking: Double?
-    private let timer = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
 
     init(appState: AppState) {
         self.appState = appState
@@ -72,13 +57,13 @@ struct HoverView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(alignment: .center, spacing: 12) {
-                timeSide
-                Divider().frame(height: 74).overlay(DesignTokens.cardBorder)
-                spotifySide
+            HStack(alignment: .center, spacing: 14) {
+                TimeSideView(appState: appState, compact: true)
+                Divider().frame(height: 72).overlay(DesignTokens.cardBorder)
+                SpotifyNowPlayingView(appState: appState, compact: true)
             }
-            .padding(.horizontal, 14)
-            .padding(.top, 10)
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
             .frame(maxHeight: .infinity)
             Button {
                 appState.expandPanel()
@@ -87,7 +72,7 @@ struct HoverView: View {
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(DesignTokens.secondaryText)
                     .frame(maxWidth: .infinity)
-                    .frame(height: 26)
+                    .frame(height: 24)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -96,57 +81,123 @@ struct HoverView: View {
         .panelBackground(appearance: appState.settings.appearance,
                          cornerRadius: DesignTokens.panelCornerRadius)
         .padding(1)
+        .onAppear { media.refresh() }
+    }
+}
+
+/// Time + date, one line, never wrapping. Used by hover (compact) and
+/// Home (large) so both show exactly the same two things.
+struct TimeSideView: View {
+    @ObservedObject var appState: AppState
+    var compact: Bool
+    @State private var now = Date()
+    private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: compact ? 1 : 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                Text(ClockFormat.time(now, settings: appState.settings, compact: true))
+                    .font(.system(size: compact ? 29 : 44, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .foregroundStyle(.white)
+                if let ampm = ClockFormat.amPm(now, settings: appState.settings) {
+                    Text(ampm)
+                        .font(.system(size: compact ? 12 : 17, weight: .semibold, design: .rounded))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .foregroundStyle(DesignTokens.secondaryText)
+                }
+                if !compact && appState.settings.showSeconds {
+                    Text(ClockFormat.seconds(now))
+                        .font(.system(size: 24, weight: .medium, design: .rounded))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .foregroundStyle(DesignTokens.tertiaryText)
+                }
+            }
+            Text(compact ? ClockFormat.shortDate(now) : ClockFormat.date(now))
+                .font(.system(size: compact ? 11 : 14, weight: .medium))
+                .foregroundStyle(DesignTokens.secondaryText)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+        }
+        .onReceive(timer) { now = $0 }
+    }
+}
+
+/// Spotify now-playing: artwork, title/artist, prev/play/next and a
+/// draggable seek bar. Shared by hover (compact) and Home. State text
+/// is honest: permission, not-running, not-installed and errors are
+/// distinct, and "not installed" never appears while Spotify runs.
+struct SpotifyNowPlayingView: View {
+    @ObservedObject var appState: AppState
+    @ObservedObject var media: MediaService
+    var compact: Bool
+    @State private var now = Date()
+    @State private var seeking: Double?
+    private let timer = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
+
+    init(appState: AppState, compact: Bool) {
+        self.appState = appState
+        self.media = appState.media
+        self.compact = compact
+    }
+
+    var body: some View {
+        Group {
+            if let track = media.track {
+                trackView(track)
+            } else {
+                stateView
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .onReceive(timer) { now = $0 }
         .onAppear { media.refresh() }
     }
 
-    private var timeSide: some View {
-        VStack(alignment: .leading, spacing: 1) {
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text(ClockFormat.time(now, settings: appState.settings, compact: true))
-                    .font(.system(size: 30, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(.white)
-                if let ampm = ClockFormat.amPm(now, settings: appState.settings) {
-                    Text(ampm)
-                        .font(.system(size: 12, weight: .semibold, design: .rounded))
-                        .foregroundStyle(DesignTokens.secondaryText)
-                }
-            }
-            Text(ClockFormat.shortDate(now))
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(DesignTokens.secondaryText)
-                .lineLimit(1)
-        }
-        .frame(width: 96, alignment: .leading)
-    }
-
     @ViewBuilder
-    private var spotifySide: some View {
-        if let track = media.track {
-            trackSide(track)
-        } else if media.permission == .denied {
-            VStack(alignment: .leading, spacing: 4) {
+    private var stateView: some View {
+        switch media.status {
+        case .permissionDenied:
+            VStack(alignment: .leading, spacing: 5) {
                 Text("Spotify permission needed")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: compact ? 13 : 15, weight: .semibold))
                     .foregroundStyle(.white)
+                    .lineLimit(1)
+                Text("Allow NotchDesk to control Spotify in Automation settings.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(DesignTokens.secondaryText)
+                    .lineLimit(2)
                 Button("Open Automation Settings") { media.openAutomationSettings() }
                     .buttonStyle(.plain)
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(DesignTokens.spotifyGreen)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        } else if !media.spotifyInstalled && !media.spotifyRunning {
+        case .notInstalled:
             Text("Spotify isn't installed")
-                .font(.system(size: 13, weight: .medium))
+                .font(.system(size: compact ? 13 : 15, weight: .medium))
                 .foregroundStyle(DesignTokens.secondaryText)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        } else {
+                .lineLimit(1)
+        case .unavailable(let message):
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Spotify")
+                    .font(.system(size: compact ? 13 : 15, weight: .semibold))
+                    .foregroundStyle(.white)
+                Text(message)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.orange)
+                    .lineLimit(3)
+            }
+        case .hasTrack, .notRunning:
             HStack(spacing: 10) {
-                artwork(size: 44)
+                artwork(size: compact ? 44 : 64)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(media.spotifyRunning ? "Nothing playing" : "Spotify isn't running")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: compact ? 13 : 15, weight: .semibold))
                         .foregroundStyle(.white)
                         .lineLimit(1)
                     Text("Press play to start")
@@ -154,33 +205,42 @@ struct HoverView: View {
                         .foregroundStyle(DesignTokens.secondaryText)
                 }
                 Spacer(minLength: 0)
-                transportButton("play.fill", size: 18) { media.togglePlayPause() }
+                transportButton("play.fill", size: compact ? 18 : 24) {
+                    media.togglePlayPause()
+                }
             }
-            .frame(maxWidth: .infinity)
         }
     }
 
-    private func trackSide(_ track: MediaService.Track) -> some View {
+    private func trackView(_ track: MediaService.Track) -> some View {
         let position = seeking ?? MediaService.interpolatedPosition(of: track, now: now)
-        return VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 10) {
-                artwork(size: 44)
+        return VStack(alignment: .leading, spacing: compact ? 5 : 10) {
+            HStack(spacing: compact ? 10 : 14) {
+                artwork(size: compact ? 44 : 72)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(track.title)
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: compact ? 13 : 17, weight: .semibold))
                         .foregroundStyle(.white)
-                        .lineLimit(1)
+                        .lineLimit(compact ? 1 : 2)
                     Text(track.artist)
-                        .font(.system(size: 11))
+                        .font(.system(size: compact ? 11 : 13))
                         .foregroundStyle(DesignTokens.secondaryText)
                         .lineLimit(1)
+                    if !compact && !track.album.isEmpty {
+                        Text(track.album)
+                            .font(.system(size: 12))
+                            .foregroundStyle(DesignTokens.tertiaryText)
+                            .lineLimit(1)
+                    }
                 }
                 Spacer(minLength: 0)
-                transportButton("backward.fill", size: 14) { media.previous() }
-                transportButton(track.isPlaying ? "pause.fill" : "play.fill", size: 19) {
-                    media.togglePlayPause()
+                if compact {
+                    transportButton("backward.fill", size: 14) { media.previous() }
+                    transportButton(track.isPlaying ? "pause.fill" : "play.fill", size: 19) {
+                        media.togglePlayPause()
+                    }
+                    transportButton("forward.fill", size: 14) { media.next() }
                 }
-                transportButton("forward.fill", size: 14) { media.next() }
             }
             HStack(spacing: 6) {
                 Text(StatsFormat.trackTime(position))
@@ -196,8 +256,37 @@ struct HoverView: View {
             .font(.system(size: 10, design: .rounded))
             .monospacedDigit()
             .foregroundStyle(DesignTokens.tertiaryText)
+            if !compact {
+                HStack(spacing: 14) {
+                    toggleButton("shuffle", active: track.shuffling,
+                                 enabled: track.shuffleEnabled) { media.toggleShuffle() }
+                    Spacer()
+                    transportButton("backward.fill", size: 20) { media.previous() }
+                    transportButton(track.isPlaying ? "pause.fill" : "play.fill", size: 30) {
+                        media.togglePlayPause()
+                    }
+                    transportButton("forward.fill", size: 20) { media.next() }
+                    Spacer()
+                    toggleButton("repeat", active: track.repeating,
+                                 enabled: track.repeatEnabled) { media.toggleRepeat() }
+                }
+                HStack(spacing: 8) {
+                    Image(systemName: "speaker.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(DesignTokens.tertiaryText)
+                    Slider(value: Binding(
+                        get: { Double(track.volume) },
+                        set: { media.setVolume(Int($0)) }),
+                           in: 0...100)
+                    .tint(.white.opacity(0.7))
+                    Text("\(track.volume)")
+                        .font(.system(size: 11, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(DesignTokens.tertiaryText)
+                        .frame(width: 26, alignment: .trailing)
+                }
+            }
         }
-        .frame(maxWidth: .infinity)
     }
 
     @ViewBuilder
@@ -213,7 +302,7 @@ struct HoverView: View {
                 .fill(Color.white.opacity(0.08))
                 .frame(width: size, height: size)
                 .overlay(Image(systemName: "music.note")
-                    .font(.system(size: 16))
+                    .font(.system(size: size * 0.36))
                     .foregroundStyle(DesignTokens.spotifyGreen))
         }
     }
@@ -224,10 +313,24 @@ struct HoverView: View {
             Image(systemName: icon)
                 .font(.system(size: size, weight: .semibold))
                 .foregroundStyle(.white)
-                .frame(width: 30, height: 34)
+                .frame(width: compact ? 30 : 48, height: compact ? 34 : 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+
+    private func toggleButton(_ icon: String, active: Bool, enabled: Bool,
+                              action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(active ? DesignTokens.spotifyGreen : DesignTokens.tertiaryText)
+                .frame(width: 36, height: 36)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.35)
     }
 }
 
@@ -282,13 +385,20 @@ struct ExpandedView: View {
             Divider().overlay(DesignTokens.cardBorder)
             Group {
                 switch appState.tab {
-                case .overview: OverviewView(appState: appState)
+                case .home: HomeView(appState: appState)
                 case .clips: ClipsView(appState: appState)
                 case .stats: StatsView(appState: appState)
                 case .settings: SettingsPanelView(appState: appState)
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(maxWidth: .infinity)
+        }
+        .background(GeometryReader { geo in
+            Color.clear.preference(key: ContentHeightKey.self,
+                                   value: geo.size.height)
+        })
+        .onPreferenceChange(ContentHeightKey.self) { height in
+            appState.reportExpandedHeight(height + 2)
         }
         .panelBackground(appearance: appState.settings.appearance,
                          cornerRadius: DesignTokens.panelCornerRadius)
@@ -333,300 +443,51 @@ struct ExpandedView: View {
     }
 }
 
-// MARK: - Overview: big clock + Spotify + headline stats
+// MARK: - Home: time (left) + Spotify (right), nothing else
 
-struct OverviewView: View {
+/// Exactly the same two things as the hover peek, larger. No stats
+/// cards, nothing below, no empty space — the panel height fits this
+/// content exactly (stats live in the Stats tab).
+struct HomeView: View {
     @ObservedObject var appState: AppState
-    @ObservedObject var metrics: SystemMetricsService
-    @State private var now = Date()
-    private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
-
-    init(appState: AppState) {
-        self.appState = appState
-        self.metrics = appState.metrics
-    }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                clock
-                SpotifyCard(appState: appState)
-                headlineStats
-            }
-            .padding(16)
+        HStack(alignment: .center, spacing: 16) {
+            TimeSideView(appState: appState, compact: false)
+            Divider().frame(height: 150).overlay(DesignTokens.cardBorder)
+            SpotifyNowPlayingView(appState: appState, compact: false)
         }
-        .onReceive(timer) { now = $0 }
-    }
-
-    private var clock: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(ClockFormat.time(now, settings: appState.settings))
-                    .font(.system(size: 48, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
-                    .tracking(-1.2)
-                    .foregroundStyle(.white)
-                if let ampm = ClockFormat.amPm(now, settings: appState.settings) {
-                    Text(ampm)
-                        .font(.system(size: 22, weight: .semibold, design: .rounded))
-                        .foregroundStyle(DesignTokens.secondaryText)
-                }
-                if appState.settings.showSeconds {
-                    Text(ClockFormat.seconds(now))
-                        .font(.system(size: 26, weight: .medium, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(DesignTokens.tertiaryText)
-                }
-            }
-            if appState.settings.showDate {
-                Text(ClockFormat.date(now))
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(DesignTokens.secondaryText)
-            }
-        }
-    }
-
-    private var headlineStats: some View {
-        let m = metrics.metrics
-        return LazyVGrid(columns: [GridItem(.flexible(), spacing: 10),
-                                   GridItem(.flexible(), spacing: 10)], spacing: 10) {
-            statTile("CPU", StatsFormat.percent(m.cpuPercent),
-                     m.perCorePercent.isEmpty ? "\(m.coreCount) cores" : "\(m.coreCount) cores")
-            statTile("Memory",
-                     "\(StatsFormat.gb(m.memoryUsedGB))",
-                     "of \(StatsFormat.gb(m.memoryTotalGB)) · \(StatsFormat.gb(m.memoryFreeGB)) free")
-            statTile("Battery", StatsFormat.percent(m.batteryPercent),
-                     batteryDetail(m))
-            statTile("Disk", StatsFormat.gb(m.diskFreeGB),
-                     "free of \(StatsFormat.gb(m.diskTotalGB))")
-        }
-    }
-
-    private func batteryDetail(_ m: SystemMetricsService.Metrics) -> String {
-        if m.batteryCharged == true { return "fully charged" }
-        if m.batteryCharging == true {
-            return "charging · \(StatsFormat.minutes(m.batteryMinutesRemaining)) to full"
-        }
-        if m.batteryPercent == nil { return "no battery" }
-        return "\(StatsFormat.minutes(m.batteryMinutesRemaining)) left"
-    }
-
-    private func statTile(_ label: String, _ value: String, _ detail: String) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(label.uppercased())
-                .font(.system(size: 10, weight: .semibold))
-                .tracking(0.6)
-                .foregroundStyle(DesignTokens.tertiaryText)
-            Text(value)
-                .font(.system(size: 19, weight: .semibold, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(.white)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-            Text(detail)
-                .font(.system(size: 11))
-                .monospacedDigit()
-                .foregroundStyle(DesignTokens.secondaryText)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-        }
-        .padding(11)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .card()
+        .padding(.horizontal, 18)
+        .padding(.vertical, 16)
     }
 }
 
-// MARK: - Spotify card
+// MARK: - Content-fit helpers
 
-struct SpotifyCard: View {
-    @ObservedObject var appState: AppState
-    @ObservedObject var media: MediaService
-    @State private var now = Date()
-    @State private var seeking: Double?
-    private let timer = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
-
-    init(appState: AppState) {
-        self.appState = appState
-        self.media = appState.media
+struct ContentHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
     }
+}
+
+/// Scroll view whose height fits its content, up to a cap; beyond the
+/// cap the content scrolls internally and the panel never grows taller.
+struct FittingScroll<Content: View>: View {
+    var maxHeight: CGFloat
+    @ViewBuilder var content: Content
+    @State private var measured: CGFloat = 0
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Image(systemName: "music.note")
-                    .foregroundStyle(DesignTokens.spotifyGreen)
-                Text("SPOTIFY")
-                    .font(.system(size: 10, weight: .semibold))
-                    .tracking(0.6)
-                    .foregroundStyle(DesignTokens.tertiaryText)
-                Spacer()
-                if media.spotifyRunning {
-                    Button("Open Spotify") { media.openSpotify() }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(DesignTokens.secondaryText)
-                }
-            }
-            if !media.spotifyInstalled {
-                Text("Spotify isn't installed on this Mac.")
-                    .foregroundStyle(DesignTokens.secondaryText)
-            } else if media.permission == .denied {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("NotchDesk needs permission to control Spotify.")
-                        .foregroundStyle(.white)
-                    Text("System Settings → Privacy & Security → Automation → NotchDesk → Spotify: on.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(DesignTokens.secondaryText)
-                    Button("Open System Settings") { media.openAutomationSettings() }
-                        .buttonStyle(.borderedProminent)
-                }
-            } else if let track = media.track {
-                trackView(track)
-            } else {
-                HStack(spacing: 12) {
-                    artworkPlaceholder
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(media.spotifyRunning ? "Nothing playing" : "Spotify isn't running")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(.white)
-                        Text("Press play to start Spotify.")
-                            .font(.system(size: 12))
-                            .foregroundStyle(DesignTokens.secondaryText)
-                    }
-                    Spacer()
-                    transportButton("play.fill", size: 22) { media.togglePlayPause() }
-                }
-            }
-            if let error = media.lastError, media.permission != .denied {
-                Text(error)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.orange)
-            }
+        ScrollView {
+            content
+                .background(GeometryReader { geo in
+                    Color.clear.preference(key: ContentHeightKey.self,
+                                           value: geo.size.height)
+                })
         }
-        .padding(14)
-        .card()
-        .onReceive(timer) { now = $0 }
-        .onAppear { media.refresh(); media.checkPermission() }
-    }
-
-    private var artworkPlaceholder: some View {
-        RoundedRectangle(cornerRadius: 10, style: .continuous)
-            .fill(Color.white.opacity(0.08))
-            .frame(width: 64, height: 64)
-            .overlay(Image(systemName: "music.note")
-                .font(.system(size: 24))
-                .foregroundStyle(DesignTokens.tertiaryText))
-    }
-
-    private func trackView(_ track: MediaService.Track) -> some View {
-        let position = seeking ?? MediaService.interpolatedPosition(of: track, now: now)
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 14) {
-                if appState.settings.showArtwork {
-                    if let artwork = media.artwork {
-                        Image(nsImage: artwork)
-                            .resizable()
-                            .aspectRatio(contentMode: .fill)
-                            .frame(width: 72, height: 72)
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    } else {
-                        artworkPlaceholder
-                    }
-                }
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(track.title)
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(2)
-                    Text(track.artist)
-                        .font(.system(size: 13))
-                        .foregroundStyle(DesignTokens.secondaryText)
-                        .lineLimit(1)
-                    if !track.album.isEmpty {
-                        Text(track.album)
-                            .font(.system(size: 12))
-                            .foregroundStyle(DesignTokens.tertiaryText)
-                            .lineLimit(1)
-                    }
-                }
-                Spacer(minLength: 0)
-            }
-            VStack(spacing: 4) {
-                Slider(value: Binding(
-                    get: { position },
-                    set: { seeking = $0 }),
-                       in: 0...max(track.durationSeconds, 1),
-                       onEditingChanged: { editing in
-                           if !editing, let target = seeking {
-                               media.seek(to: target)
-                               seeking = nil
-                           }
-                       })
-                .tint(DesignTokens.spotifyGreen)
-                HStack {
-                    Text(StatsFormat.trackTime(position))
-                    Spacer()
-                    Text(StatsFormat.trackTime(track.durationSeconds))
-                }
-                .font(.system(size: 11, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(DesignTokens.tertiaryText)
-            }
-            HStack(spacing: 18) {
-                toggleButton("shuffle", active: track.shuffling,
-                             enabled: track.shuffleEnabled) { media.toggleShuffle() }
-                Spacer()
-                transportButton("backward.fill", size: 20) { media.previous() }
-                transportButton(track.isPlaying ? "pause.fill" : "play.fill", size: 30) {
-                    media.togglePlayPause()
-                }
-                transportButton("forward.fill", size: 20) { media.next() }
-                Spacer()
-                toggleButton("repeat", active: track.repeating,
-                             enabled: track.repeatEnabled) { media.toggleRepeat() }
-            }
-            HStack(spacing: 8) {
-                Image(systemName: "speaker.fill")
-                    .font(.system(size: 11))
-                    .foregroundStyle(DesignTokens.tertiaryText)
-                Slider(value: Binding(
-                    get: { Double(track.volume) },
-                    set: { media.setVolume(Int($0)) }),
-                       in: 0...100)
-                .tint(.white.opacity(0.7))
-                Text("\(track.volume)")
-                    .font(.system(size: 11, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(DesignTokens.tertiaryText)
-                    .frame(width: 26, alignment: .trailing)
-            }
-        }
-    }
-
-    private func transportButton(_ icon: String, size: CGFloat,
-                                 action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: size, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 48, height: 44)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func toggleButton(_ icon: String, active: Bool, enabled: Bool,
-                              action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(active ? DesignTokens.spotifyGreen : DesignTokens.tertiaryText)
-                .frame(width: 36, height: 36)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(!enabled)
-        .opacity(enabled ? 1 : 0.35)
+        .frame(height: measured > 0 ? min(measured, maxHeight) : nil)
+        .onPreferenceChange(ContentHeightKey.self) { measured = $0 }
     }
 }
 
