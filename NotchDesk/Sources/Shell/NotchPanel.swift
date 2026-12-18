@@ -126,7 +126,24 @@ final class NotchPanel: NSPanel {
     var isExpanded: Bool { state == .expanded }
     private var allowsKey = false
     private nonisolated(unsafe) var outsideClickMonitor: Any?
-    private var hoverWork: DispatchWorkItem?
+    private nonisolated(unsafe) var mouseMovedMonitor: Any?
+    /// Hover is position-derived, never event-trusting: entered/
+    /// exited events, mouse-moved events and a watchdog tick all
+    /// funnel into evaluateHover(), which decides from where the
+    /// cursor actually is. Separate work items for the open
+    /// intent and the watchdog — sharing one meant a spurious
+    /// entered (synthesised on layout/frame jumps) cancelled a
+    /// pending exit check and the peek stuck open, and a spurious
+    /// exited cancelled the open intent and the peek never opened
+    /// under a stationary cursor.
+    private var intentWork: DispatchWorkItem?
+    private var watchdogWork: DispatchWorkItem?
+    /// Cached hover geometry (see refreshZones): the trigger that
+    /// opens the peek and the zone that keeps it open. The trigger
+    /// is strictly inside the zone (hysteresis), so boundary
+    /// jitter cannot toggle the peek.
+    private var triggerZone: NSRect = .zero
+    private var hoverZoneRect: NSRect = .zero
     /// A left press began outside the expanded panel. It might
     /// be a plain outside click (collapse on release) or the
     /// start of a file drag into the Shelf (must stay open) —
@@ -136,9 +153,6 @@ final class NotchPanel: NSPanel {
     /// closed the notch before the drag even started.
     private var outsidePressPending = false
     private var dragPollWork: DispatchWorkItem?
-    /// Reveal bookkeeping: hover exits synthesised during the
-    /// reveal transform are deferred until it settles.
-    private var animatingUntil = Date.distantPast
     private nonisolated(unsafe) var screenObserver: NSObjectProtocol?
 
     override var canBecomeKey: Bool { allowsKey }
@@ -196,11 +210,30 @@ final class NotchPanel: NSPanel {
             object: nil, queue: .main) { [weak self] _ in
             self?.reposition()
         }
+        // The collapsed trigger window is exactly the notch, so a
+        // cursor stopping just below the notch (or sliding along
+        // the menu bar into the trigger zone) generates no entered
+        // event. A global mouse-moved monitor covers that approach;
+        // it is event-driven (no idle polling), early-outs unless
+        // the cursor is near the top band or the peek is open, and
+        // only ever calls the position check. Moves over our own
+        // window don't reach a global monitor — tracking entered/
+        // exited plus the watchdog cover those.
+        mouseMovedMonitor = NSEvent.addGlobalMonitorForEvents(
+            matching: .mouseMoved) { [weak self] _ in
+            guard let self, self.state != .expanded else { return }
+            if self.state == .collapsed,
+               NSEvent.mouseLocation.y < self.triggerZone.minY - 4 {
+                return
+            }
+            self.evaluateHover()
+        }
         reposition()
     }
 
     deinit {
         if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
+        if let mouseMovedMonitor { NSEvent.removeMonitor(mouseMovedMonitor) }
         removeOutsideClickMonitor()
     }
 
@@ -234,6 +267,14 @@ final class NotchPanel: NSPanel {
                           y: screen.frame.maxY - size.height,
                           width: size.width, height: size.height)
         }
+        return hangingFrame(size: size, on: screen)
+    }
+
+    /// Frame for a panel hanging below the notch (or below the
+    /// menu bar without one), independent of current state — the
+    /// hover zone needs the peek's frame while still collapsed.
+    private func hangingFrame(size: CGSize, on screen: NSScreen) -> NSRect {
+        let geo = NotchGeometry.forScreen(screen)
         let centreX = geo.hasNotch ? geo.notchRect.midX : screen.frame.midX
         let topY = geo.hasNotch ? geo.notchRect.minY : screen.visibleFrame.maxY
         var origin = NSPoint(x: centreX - size.width / 2, y: topY - size.height)
@@ -241,6 +282,50 @@ final class NotchPanel: NSPanel {
                        max(screen.frame.minX + 4, screen.frame.maxX - size.width - 4))
         origin.y = max(origin.y, screen.visibleFrame.minY + 4)
         return NSRect(origin: origin, size: size)
+    }
+
+    /// Recompute the cached hover geometry for the current screen.
+    /// Trigger: the notch, widened slightly and extended 12pt
+    /// below it, so a cursor stopping just under the notch opens
+    /// the peek too. Zone: peek frame plus the notch band above
+    /// it (the peek hangs below the notch; a cursor parked in the
+    /// notch, including pinned to the very top edge where
+    /// mouseLocation.y can equal the screen's maxY and NSRect
+    /// containment excludes the max edge, must keep the peek
+    /// open) — top extended past the screen edge, sides/bottom
+    /// only 2pt so leaving closes instantly. Trigger ⊂ zone is
+    /// the anti-flicker hysteresis; no grace timer needed.
+    private func refreshZones() {
+        guard let screen = targetScreen() else {
+            triggerZone = .zero
+            hoverZoneRect = .zero
+            return
+        }
+        let geo = NotchGeometry.forScreen(screen)
+        let top = screen.frame.maxY + 8
+        let peek = hangingFrame(size: hoverSize(on: screen), on: screen)
+        let band: NSRect
+        if geo.hasNotch {
+            let notch = geo.notchRect
+            triggerZone = NSRect(x: notch.minX - 6,
+                                 y: notch.minY - 12,
+                                 width: notch.width + 12,
+                                 height: top - (notch.minY - 12))
+            band = notch
+        } else {
+            let width = DesignTokens.pillFallbackWidth
+            triggerZone = NSRect(x: screen.frame.midX - width / 2 - 6,
+                                 y: screen.visibleFrame.maxY - 12,
+                                 width: width + 12,
+                                 height: top - (screen.visibleFrame.maxY - 12))
+            band = NSRect(x: peek.minX, y: peek.maxY,
+                          width: peek.width, height: geo.menuBarHeight)
+        }
+        let union = peek.union(band)
+        hoverZoneRect = NSRect(x: union.minX - 2,
+                               y: union.minY - 2,
+                               width: union.width + 4,
+                               height: top - (union.minY - 2))
     }
 
     /// Collapsed: invisible trigger exactly over the notch (nothing
@@ -282,6 +367,12 @@ final class NotchPanel: NSPanel {
         // applySettings() calls this on any settings change;
         // resetting an unchanged frame forces a full relayout.
         if target != frame { setFrame(target, display: true) }
+        refreshZones()
+        // Screen/settings changed under a stationary cursor: no
+        // entered/exited event will fire, so re-derive hover from
+        // the cursor's actual position (also closes the peek if
+        // hover was just switched off in Settings).
+        evaluateHover()
     }
 
     // MARK: - Expand / collapse
@@ -290,8 +381,9 @@ final class NotchPanel: NSPanel {
         state = .collapsed
         allowsKey = false
         hosting?.wantsKeyboard = false
+        stopHoverWatchdog()
         removeOutsideClickMonitor()
-        reposition()
+        reposition() // also evaluates hover for a parked cursor
         orderFrontRegardless()
     }
 
@@ -307,9 +399,10 @@ final class NotchPanel: NSPanel {
         // every frame — the hover lag.
         let size = hoverSize(on: screen)
         if appState.hoverPanelSize != size { appState.hoverPanelSize = size }
-        animatingUntil = Date().addingTimeInterval(0.3)
         setFrame(frame(for: size, on: screen), display: false)
         orderFrontRegardless()
+        refreshZones()
+        startHoverWatchdog()
     }
 
     /// Full panel. Only the down-arrow, hotkey or menu gets here —
@@ -322,10 +415,14 @@ final class NotchPanel: NSPanel {
         let size = DesignTokens.panelSize(width: appState.settings.panelWidth,
                                           visibleFrame: screen.visibleFrame)
         if appState.expandedPanelSize != size { appState.expandedPanelSize = size }
-        animatingUntil = Date().addingTimeInterval(0.3)
+        // Expanded is outside hover's jurisdiction entirely.
+        intentWork?.cancel()
+        intentWork = nil
+        stopHoverWatchdog()
         setFrame(frame(for: size, on: screen), display: false)
         makeKeyAndOrderFront(nil)
         installOutsideClickMonitor()
+        refreshZones()
     }
 
     /// Start of the exit animation: drop key status and the
@@ -349,95 +446,120 @@ final class NotchPanel: NSPanel {
         appState.unpinDrag()
         removeOutsideClickMonitor()
         if isKeyWindow { resignKey() }
+        stopHoverWatchdog()
         // Exit transform already played in SwiftUI; snap the window
         // back to the invisible notch trigger.
         if let screen = targetScreen() {
             setFrame(frame(for: pillSize(on: screen), on: screen), display: false)
         }
+        refreshZones()
+        // The frame just jumped under a possibly stationary
+        // cursor, which synthesises no entered event: if the
+        // cursor is at the notch (fast return during the exit
+        // animation, Esc with the cursor parked there), the peek
+        // reopens deterministically instead of staying shut until
+        // the cursor leaves and re-enters.
+        evaluateHover()
     }
 
     // MARK: - Hover
 
+    /// Tracking entered/exited is only a hint to re-check: the
+    /// cursor's actual position is the truth. AppKit synthesises
+    /// entered/exited pairs on layout passes and frame jumps, and
+    /// just as often synthesises nothing when the frame jumps
+    /// under a stationary cursor — trusting the events is what
+    /// made the peek sometimes not open and sometimes not close.
     private func hoverChanged(_ inside: Bool) {
-        hoverWork?.cancel()
-        if inside {
-            // Re-entering mid-exit cancels the collapse.
-            if appState.isCollapsing {
-                appState.cancelCollapse()
+        evaluateHover()
+    }
+
+    /// The single hover decision point. Called from tracking
+    /// entered/exited, the global mouse-moved monitor, the
+    /// watchdog tick while the peek is open, and every state/
+    /// screen/settings transition. Idempotent: calling it extra
+    /// times changes nothing.
+    ///
+    /// - collapsed + cursor in trigger zone: open after a 0.04s
+    ///   intent (a fast swipe through the notch doesn't flash the
+    ///   peek), re-verified against the position at fire time.
+    /// - hover + cursor outside hover zone: close immediately
+    ///   (the 0.16s exit transform is the smoothness; no grace
+    ///   timer — the zone already includes the notch band and
+    ///   extends past the top screen edge, so parking at the top
+    ///   can never flicker).
+    /// - expanded: hover has no jurisdiction.
+    func evaluateHover() {
+        let mouse = NSEvent.mouseLocation
+        switch state {
+        case .expanded:
+            return
+        case .collapsed:
+            guard appState.settings.hoverExpand,
+                  triggerZone.contains(mouse) else {
+                intentWork?.cancel()
+                intentWork = nil
                 return
             }
-            // Hover opens only the peek (time + Spotify + arrow).
-            guard state == .collapsed, appState.settings.hoverExpand else { return }
+            guard intentWork == nil else { return }
             let work = DispatchWorkItem { [weak self] in
-                guard let self, self.state == .collapsed,
-                      self.frame.insetBy(dx: -2, dy: -2).contains(NSEvent.mouseLocation)
+                guard let self else { return }
+                self.intentWork = nil
+                guard self.state == .collapsed,
+                      self.appState.settings.hoverExpand,
+                      self.triggerZone.contains(NSEvent.mouseLocation)
                 else { return }
                 self.appState.showHover()
             }
-            hoverWork = work
-            // Near-instant: 0.12s read as lag. Exit grace (0.28s)
-            // below still prevents flicker when crossing the notch.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.04, execute: work)
-        } else {
-            // Leaving collapses the peek. The full panel stays until
-            // outside-click / Esc / chevron, so typing isn't lost.
-            guard state == .hover else { return }
-            scheduleHoverExitCheck(after: 0.28)
-        }
-    }
-
-    /// The region that counts as "still hovering" while the peek is
-    /// open: the peek frame plus the notch band above it (the peek
-    /// hangs below the notch, so a cursor parked in/at the notch —
-    /// including pinned to the very top edge of the screen, where
-    /// mouseLocation.y can equal the screen's maxY and NSRect
-    /// containment excludes the max edge — is outside the window
-    /// but must keep the peek open). Expanded a few points on
-    /// every side, past the top of the screen, so edges and
-    /// corners never fall outside.
-    private func hoverZone() -> NSRect {
-        var zone = frame
-        if let screen = targetScreen() {
-            let geo = NotchGeometry.forScreen(screen)
-            if geo.hasNotch {
-                zone = zone.union(geo.notchRect)
-            } else {
-                // No notch: include the menu-bar strip above the peek.
-                zone = zone.union(NSRect(x: frame.minX,
-                                         y: frame.maxY,
-                                         width: frame.width,
-                                         height: geo.menuBarHeight))
-            }
-        }
-        return zone.insetBy(dx: -8, dy: -8)
-    }
-
-    /// Collapse the peek only once the mouse is truly outside the
-    /// hover zone. If it is still inside when the grace expires
-    /// (e.g. parked in the notch band, which generates no further
-    /// tracking events), keep re-checking instead of either
-    /// collapsing under the cursor or never collapsing when it
-    /// later leaves from the notch band.
-    private func scheduleHoverExitCheck(after delay: TimeInterval) {
-        hoverWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            guard let self, self.state == .hover,
-                  !self.appState.isCollapsing else { return }
-            // Ignore exits synthesised by the frame jump while the
-            // reveal is still running; re-check once it settles.
-            let revealRemaining = self.animatingUntil.timeIntervalSinceNow
-            if revealRemaining > 0 {
-                self.scheduleHoverExitCheck(after: revealRemaining + 0.05)
+            intentWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.04,
+                                          execute: work)
+        case .hover:
+            if appState.isCollapsing {
+                // Cursor came back during the exit animation:
+                // spring the peek back instead of finishing the
+                // collapse under it. (Collapse completion also
+                // re-evaluates, so even a missed return reopens.)
+                if hoverZoneRect.contains(mouse) {
+                    appState.cancelCollapse()
+                }
                 return
             }
-            if self.hoverZone().contains(NSEvent.mouseLocation) {
-                self.scheduleHoverExitCheck(after: 0.25)
-            } else {
-                self.appState.collapsePanel()
+            if !appState.settings.hoverExpand
+                || !hoverZoneRect.contains(mouse) {
+                // collapsePanel() itself refuses while drag-pinned;
+                // the watchdog keeps re-evaluating, so the peek
+                // closes the moment the pin releases instead of
+                // sticking open.
+                appState.collapsePanel()
             }
         }
-        hoverWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    /// While the peek is open, re-derive hover from the cursor
+    /// position every 80ms. This is the guarantee behind "closes
+    /// when dragged away": even if the exited event is missed
+    /// entirely (frame jump, Space switch, cursor teleport), the
+    /// peek closes within one tick of the cursor leaving the
+    /// zone. Runs only in .hover — zero polling while collapsed
+    /// or expanded.
+    private func startHoverWatchdog() {
+        stopHoverWatchdog()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.state == .hover else { return }
+            self.evaluateHover()
+            if self.state == .hover {
+                self.startHoverWatchdog()
+            }
+        }
+        watchdogWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08,
+                                      execute: work)
+    }
+
+    private func stopHoverWatchdog() {
+        watchdogWork?.cancel()
+        watchdogWork = nil
     }
 
     // MARK: - Click outside / Esc
