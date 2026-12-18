@@ -60,13 +60,7 @@ struct ClipsView: View {
                             .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
-                    Text(appState.settings.saveClipShortcut.description)
-                        .font(.system(size: 11, design: .rounded))
-                        .foregroundStyle(DesignTokens.tertiaryText)
                     Spacer()
-                    Text(clips.storageDescription)
-                        .font(.system(size: 11))
-                        .foregroundStyle(DesignTokens.tertiaryText)
                 }
             } else {
                 HStack(spacing: 8) {
@@ -95,9 +89,6 @@ struct ClipsView: View {
                     }
                 }
             }
-            Text("Nothing is saved automatically. A clip is saved only when you press Save or \(appState.settings.saveClipShortcut.description). Click a clip to \(appState.settings.clipClickAction == "paste" ? "paste it" : "copy it").")
-                .font(.system(size: 11))
-                .foregroundStyle(DesignTokens.tertiaryText)
         }
         .padding(16)
         .alert("Rename clip", isPresented: Binding(
@@ -127,10 +118,6 @@ struct ClipsView: View {
             Text("No saved clips yet")
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(.white)
-            Text("Copy something, then press “Save current clipboard”.\nNothing is saved automatically.")
-                .font(.system(size: 12))
-                .multilineTextAlignment(.center)
-                .foregroundStyle(DesignTokens.secondaryText)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 18)
